@@ -22,7 +22,9 @@ tests/schema_registry/conftest.py.
 """
 
 import base64
+import copy
 import json
+from unittest import mock
 
 import pytest
 
@@ -38,6 +40,7 @@ from confluent_kafka.schema_registry.rules.cel.cel_field_executor import CelFiel
 from confluent_kafka.schema_registry.rules.encryption.awskms.aws_driver import AwsKmsDriver
 from confluent_kafka.schema_registry.rules.encryption.azurekms.azure_driver import AzureKmsDriver
 from confluent_kafka.schema_registry.rules.encryption.encrypt_executor import (
+    Cryptor,
     EncryptionExecutor,
     FieldEncryptionExecutor,
 )
@@ -54,7 +57,7 @@ from confluent_kafka.schema_registry.schema_registry_client import (
     SchemaReference,
     ServerConfig,
 )
-from confluent_kafka.schema_registry.serde import RuleConditionError
+from confluent_kafka.schema_registry.serde import RuleConditionError, RuleError
 from confluent_kafka.serialization import MessageField, SerializationContext, SerializationError
 from tests.schema_registry._async.test_avro_serdes_rules import FakeClock
 
@@ -991,6 +994,122 @@ async def test_json_encryption_with_references():
     executor.executor.client = dek_client
     obj2 = await deser(obj_bytes, ser_ctx)
     assert obj == obj2
+
+
+def _variant_schema(profile_schema):
+    return {"type": "object", "properties": {"id": {"type": "string"}, "profile": profile_schema}}
+
+
+async def _new_encryption_serializer(schema, tag):
+    executor = FieldEncryptionExecutor.register_with_clock(FakeClock())
+
+    conf = {'url': _BASE_URL}
+    client = AsyncSchemaRegistryClient.new_client(conf)
+    ser_conf = {'auto.register.schemas': False, 'use.latest.version': True}
+    rule_conf = {'secret': 'mysecret'}
+    rule = Rule(
+        "test-encrypt",
+        "",
+        RuleKind.TRANSFORM,
+        RuleMode.WRITEREAD,
+        "ENCRYPT",
+        [tag],
+        RuleParams({"encrypt.kek.name": "kek1", "encrypt.kms.type": "local-kms", "encrypt.kms.key.id": "mykey"}),
+        None,
+        None,
+        "ERROR,NONE",
+        False,
+    )
+    await client.register_schema(_SUBJECT, Schema(json.dumps(schema), "JSON", [], None, RuleSet(None, [rule])))
+    ser = await AsyncJSONSerializer(json.dumps(schema), client, conf=ser_conf, rule_conf=rule_conf)
+    return executor, client, ser
+
+
+async def _check_json_encryption_rejected(schema, objs):
+    _, _, ser = await _new_encryption_serializer(schema, "PII")
+    ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
+    for obj in objs:
+        with pytest.raises(SerializationError) as e:
+            await ser(obj, ser_ctx)
+        assert isinstance(e.value.__cause__, RuleError)
+        assert "ANY" in str(e.value.__cause__)
+        assert "not supported for encryption" in str(e.value.__cause__)
+
+
+async def _check_json_encryption_round_trip(schema, tag, obj, expected_encryptions):
+    executor, client, ser = await _new_encryption_serializer(schema, tag)
+    rule_conf = {'secret': 'mysecret'}
+    dek_client = executor.executor.client
+    ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
+    expected = copy.deepcopy(obj)
+    with mock.patch.object(Cryptor, 'encrypt', autospec=True, side_effect=Cryptor.encrypt) as encrypt:
+        obj_bytes = await ser(obj, ser_ctx)
+    assert encrypt.call_count == expected_encryptions
+
+    deser = await AsyncJSONDeserializer(None, schema_registry_client=client, rule_conf=rule_conf)
+    executor.executor.client = dek_client
+    obj2 = await deser(obj_bytes, ser_ctx)
+    assert obj2 == expected
+
+
+async def test_json_encryption_variant():
+    schema = {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {"payload": {"confluent:tags": ["PII"]}},
+        "title": "Doc",
+        "type": "object",
+    }
+    await _check_json_encryption_rejected(schema, [{"payload": {"name": "alice"}}])
+
+
+async def test_json_encryption_nullable_variant():
+    # The nullable shape Flink emits for VARIANT
+    schema = _variant_schema({"anyOf": [{"type": "null"}, {}], "confluent:tags": ["PII"]})
+    profiles = [{"ssn": "123-45-6789"}, "123-45-6789", 42, [1]]
+    await _check_json_encryption_rejected(schema, [{"id": "1", "profile": p} for p in profiles])
+
+
+async def test_json_encryption_variant_in_tagged_array():
+    schema = _variant_schema({"type": "array", "confluent:tags": ["PII"], "items": {}})
+    await _check_json_encryption_rejected(schema, [{"id": "1", "profile": [{"ssn": "123-45-6789"}]}])
+
+
+async def test_json_encryption_variant_in_combined():
+    schema = _variant_schema({"anyOf": [{}, {"type": "string"}], "confluent:tags": ["PII"]})
+    await _check_json_encryption_rejected(schema, [{"id": "1", "profile": {"ssn": "123-45-6789"}}])
+
+
+async def test_json_encryption_variant_all_of_not_null():
+    # Neither conjunct gives a type, so the field is still a variant
+    schema = _variant_schema({"allOf": [{}, {"not": {"type": "null"}}], "confluent:tags": ["PII"]})
+    await _check_json_encryption_rejected(schema, [{"id": "1", "profile": {"ssn": "123-45-6789"}}])
+
+
+async def test_json_encryption_variant_null_allowed():
+    schema = _variant_schema({"confluent:tags": ["PII"]})
+    await _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": None}, 0)
+
+
+async def test_json_encryption_variant_with_other_tag_allowed():
+    schema = _variant_schema({"confluent:tags": ["PII"]})
+    await _check_json_encryption_round_trip(schema, "PII2", {"id": "1", "profile": {"ssn": "123-45-6789"}}, 0)
+
+
+async def test_json_encryption_empty_conjunct():
+    schema = _variant_schema({"allOf": [{}, {"type": "string"}], "confluent:tags": ["PII"]})
+    await _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
+
+
+async def test_json_encryption_empty_conjunct_by_reference():
+    schema = {
+        "type": "object",
+        "definitions": {"Any": {}},
+        "properties": {
+            "id": {"type": "string"},
+            "profile": {"allOf": [{"$ref": "#/definitions/Any"}, {"type": "string"}], "confluent:tags": ["PII"]},
+        },
+    }
+    await _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
 
 
 async def test_json_jsonata_fully_compatible():

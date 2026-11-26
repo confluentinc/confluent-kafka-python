@@ -138,6 +138,8 @@ class FieldType(str, Enum):
     DOUBLE = "DOUBLE"
     BOOLEAN = "BOOLEAN"
     NULL = "NULL"
+    # A value of any JSON type, from an empty schema; not primitive
+    ANY = "ANY"
 
 
 class FieldContext(object):
