@@ -407,8 +407,9 @@ def transform(ctx: RuleContext, descriptor: Descriptor, message: Any, field_tran
     if (
         isinstance(message, Message)
         and not is_cel_leaf_message(message.DESCRIPTOR)
-        # A variant field is handed to the transform as one value, like a leaf
-        and not (message.DESCRIPTOR.full_name == VARIANT_TYPE_NAME and ctx.current_field() is not None)
+        # A variant field is handed as one value to a rule naming its tags; a rule with no
+        # tags walks into it, as Java does
+        and not (message.DESCRIPTOR.full_name == VARIANT_TYPE_NAME and _rule_names_field_tags(ctx))
     ):
         # Driven by the runtime message's fields, each matched by name to the
         # schema-side descriptor, which is the one carrying the inline tags. The two
@@ -429,6 +430,12 @@ def transform(ctx: RuleContext, descriptor: Descriptor, message: Any, field_tran
         if not rule_tags or not _disjoint(set(rule_tags), field_ctx.tags):
             return field_transform(ctx, field_ctx, message)
     return message
+
+
+def _rule_names_field_tags(ctx: RuleContext) -> bool:
+    field_ctx = ctx.current_field()
+    rule_tags = ctx.rule.tags
+    return field_ctx is not None and bool(rule_tags) and not _disjoint(set(rule_tags), field_ctx.tags)
 
 
 def _transform_field(
