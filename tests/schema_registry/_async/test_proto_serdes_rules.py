@@ -427,7 +427,7 @@ def _variant_collections(with_items: bool) -> variant_collections_pb2.VariantCol
     return obj
 
 
-async def _check_proto_variant_collection_encryption(with_items: bool):
+async def _check_proto_variant_collection_encryption(with_items: bool, rule_tags=None):
     executor = FieldEncryptionExecutor.register_with_clock(FakeClock())
 
     conf = {'url': _BASE_URL}
@@ -440,7 +440,7 @@ async def _check_proto_variant_collection_encryption(with_items: bool):
         RuleKind.TRANSFORM,
         RuleMode.WRITEREAD,
         "ENCRYPT",
-        ["PII"],
+        ["PII"] if rule_tags is None else rule_tags,
         RuleParams({"encrypt.kek.name": "kek1", "encrypt.kms.type": "local-kms", "encrypt.kms.key.id": "mykey"}),
         None,
         None,
@@ -477,6 +477,11 @@ async def test_proto_encryption_repeated_variant():
 
 async def test_proto_encryption_map_of_variants():
     await _check_proto_variant_collection_encryption(False)
+
+
+async def test_proto_encryption_variant_untagged_rule():
+    # A rule with no tags walks into each variant and encrypts its metadata and value
+    await _check_proto_variant_collection_encryption(True, [])
 
 
 async def test_proto_jsonata_fully_compatible():
