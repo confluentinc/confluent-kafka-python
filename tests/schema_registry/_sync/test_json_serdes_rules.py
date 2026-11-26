@@ -1069,6 +1069,21 @@ def test_json_encryption_nullable_variant():
     _check_json_encryption_rejected(schema, [{"id": "1", "profile": p} for p in profiles])
 
 
+def test_json_encryption_variant_in_tagged_object_left_alone():
+    # An object's tag does not reach its properties, so the {} property is left as is,
+    # like its string sibling
+    schema = _variant_schema(
+        {
+            "type": "object",
+            "confluent:tags": ["PII"],
+            "properties": {"name": {"type": "string"}, "extra": {}},
+        }
+    )
+    obj = {"id": "1", "profile": {"name": "bob", "extra": {"ssn": "123-45-6789"}}}
+    _check_json_encryption_round_trip(schema, "PII", obj, 0)
+    assert obj == {"id": "1", "profile": {"name": "bob", "extra": {"ssn": "123-45-6789"}}}
+
+
 def test_json_encryption_variant_in_tagged_array():
     schema = _variant_schema({"type": "array", "confluent:tags": ["PII"], "items": {}})
     _check_json_encryption_rejected(schema, [{"id": "1", "profile": [{"ssn": "123-45-6789"}]}])

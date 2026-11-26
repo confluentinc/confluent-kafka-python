@@ -19,6 +19,7 @@ import threading
 import time
 from typing import Any, List, Optional, Tuple
 
+from google.protobuf.message import Message
 from tink import KmsClient, TinkError, aead, daead, kms_client_from_uri, register_kms_client
 from tink.core import Registry
 from tink.proto import aes_siv_pb2, tink_pb2
@@ -58,6 +59,8 @@ ENCRYPT_DEK_EXPIRY_DAYS = "encrypt.dek.expiry.days"
 ENCRYPT_ALTERNATE_KMS_KEY_IDS = "encrypt.alternate.kms.key.ids"
 
 MILLIS_IN_DAY = 24 * 60 * 60 * 1000
+
+_VARIANT_TYPE_NAME = "confluent.type.Variant"
 
 _CONTEXT_DELIMITER = ":"
 _CONTEXT_PREFIX = _CONTEXT_DELIMITER + "."
@@ -566,4 +569,11 @@ class FieldEncryptionExecutorTransform(object):
         self.executor_transform = executor_transform
 
     def transform(self, ctx: RuleContext, field_ctx: FieldContext, field_value: Any) -> Any:
+        if isinstance(field_value, Message) and field_value.DESCRIPTOR.full_name == _VARIANT_TYPE_NAME:
+            # The Protobuf walk hands a variant over as one value; its metadata and value are
+            # encrypted separately as bytes, as two bytes fields would be.
+            result = type(field_value)()
+            result.metadata = self.executor_transform.transform(ctx, FieldType.BYTES, field_value.metadata)
+            result.value = self.executor_transform.transform(ctx, FieldType.BYTES, field_value.value)
+            return result
         return self.executor_transform.transform(ctx, field_ctx.field_type, field_value)

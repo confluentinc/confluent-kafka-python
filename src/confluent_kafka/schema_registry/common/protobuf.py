@@ -285,6 +285,7 @@ def _init_pool(pool: DescriptorPool):
 # behaviour that matches, and a variant is reached with a message-level CEL rule instead.
 DECIMAL_TYPE_NAME = "confluent.type.Decimal"
 TIMESTAMP_TYPE_NAME = "google.protobuf.Timestamp"
+VARIANT_TYPE_NAME = "confluent.type.Variant"
 
 
 def is_cel_leaf_message(desc: Optional[Descriptor]) -> bool:
@@ -403,7 +404,12 @@ def transform(ctx: RuleContext, descriptor: Descriptor, message: Any, field_tran
         return [transform(ctx, descriptor, item, field_transform) for item in message]
     if isinstance(message, dict):
         return {key: transform(ctx, descriptor, value, field_transform) for key, value in message.items()}
-    if isinstance(message, Message) and not is_cel_leaf_message(message.DESCRIPTOR):
+    if (
+        isinstance(message, Message)
+        and not is_cel_leaf_message(message.DESCRIPTOR)
+        # A variant field is handed to the transform as one value, like a leaf
+        and not (message.DESCRIPTOR.full_name == VARIANT_TYPE_NAME and ctx.current_field() is not None)
+    ):
         # Driven by the runtime message's fields, each matched by name to the
         # schema-side descriptor, which is the one carrying the inline tags. The two
         # can differ under use.latest.version, and only the runtime field can be read
