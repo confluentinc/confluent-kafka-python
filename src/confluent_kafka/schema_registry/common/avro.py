@@ -24,7 +24,7 @@ from confluent_kafka.schema_registry.serde import (
     parse_validation_rules,
 )
 
-from .schema_registry_client import RuleKind, RuleMode, Schema
+from .schema_registry_client import RuleKind, Schema
 
 VARIANT_LOGICAL_TYPE = "variant"
 
@@ -63,7 +63,7 @@ __all__ = [
     'parse_schema_with_repo',
     'transform',
     '_transform_field',
-    'has_read_field_encryption',
+    'has_domain_rules',
     'without_variant_logical_type',
     'variants_from_raw',
     'validate_message',
@@ -193,10 +193,11 @@ def transform(
                 if _rule_names_field_tags(ctx):
                     # Handed as one value to a rule naming its tags, as in Protobuf
                     return field_transform(ctx, field_ctx, message)  # type: ignore[arg-type]
-                if isinstance(message, Variant) and not ctx.rule.tags and ctx.rule_mode == RuleMode.WRITE:
-                    # A rule with no tags walks into the variant, as Java does; the writer
-                    # takes the raw form as well
-                    message = _variant_to_avro(message, schema)
+                if isinstance(message, Variant) and not ctx.rule.tags:
+                    # A rule with no tags walks into the variant's raw record, as Java does. The
+                    # caller's Variant stays in place unless a rule changed it.
+                    walked = transform(ctx, schema, _variant_to_avro(message, schema), field_transform)
+                    return message if walked == _variant_to_avro(message, schema) else walked
             if not isinstance(message, dict):
                 log.warning("Incompatible message type for record schema")
                 return message
@@ -220,15 +221,10 @@ def _rule_names_field_tags(ctx: RuleContext) -> bool:
     return field_ctx is not None and bool(rule_tags) and not _disjoint(set(rule_tags), field_ctx.tags)
 
 
-def has_read_field_encryption(schema: Optional[Schema]) -> bool:
-    """Whether the schema's domain rules encrypt fields on read, so its variants are decoded
-    raw and only become Variants after the rules have decrypted them."""
-    if schema is None or schema.rule_set is None or not schema.rule_set.domain_rules:
-        return False
-    return any(
-        rule.type == "ENCRYPT" and rule.mode in (RuleMode.READ, RuleMode.WRITEREAD) and not rule.disabled
-        for rule in schema.rule_set.domain_rules
-    )
+def has_domain_rules(schema: Optional[Schema]) -> bool:
+    """Whether the schema has domain rules; its variants are then decoded raw and only become
+    Variants after the read rules have run, since a rule may hold ciphertext in them."""
+    return schema is not None and schema.rule_set is not None and bool(schema.rule_set.domain_rules)
 
 
 def without_variant_logical_type(schema: AvroSchema) -> AvroSchema:

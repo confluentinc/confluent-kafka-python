@@ -36,7 +36,7 @@ from confluent_kafka.schema_registry.common.avro import (
     _ContextStringIO,
     _schema_loads,
     get_inline_tags,
-    has_read_field_encryption,
+    has_domain_rules,
     parse_schema_with_repo,
     transform,
     validate_message,
@@ -965,14 +965,15 @@ class AsyncAvroDeserializer(AsyncBaseDeserializer):
             isinstance(writer_schema, dict) and writer_schema.get("type") == "bytes"
         )
 
-        # Encrypted variants are decoded raw: ciphertext is no valid Variant. They become
-        # Variants, validated as usual, once the read rules have decrypted them.
-        raw_variants = ctx is not None and subject is not None and has_read_field_encryption(reader_schema_raw)
-        if raw_variants:
-            writer_schema = self._without_variant_logical_type(writer_schema)
+        # With domain rules, variants are decoded raw: an encrypted one holds ciphertext, which is
+        # no valid Variant. They become Variants, validated as usual, after the read rules.
+        decode_reader_schema = reader_schema
+        raw_variants = False
+        if ctx is not None and subject is not None and has_domain_rules(reader_schema_raw):
             decode_reader_schema = self._without_variant_logical_type(reader_schema)
-        else:
-            decode_reader_schema = reader_schema
+            raw_variants = decode_reader_schema is not reader_schema
+            if raw_variants:
+                writer_schema = self._without_variant_logical_type(writer_schema)
 
         if migrations and ctx is not None and subject is not None:
             if is_bytes:

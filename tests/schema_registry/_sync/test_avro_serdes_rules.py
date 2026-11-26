@@ -60,7 +60,7 @@ from confluent_kafka.schema_registry.schema_registry_client import (
     SchemaReference,
     ServerConfig,
 )
-from confluent_kafka.schema_registry.serde import RuleConditionError
+from confluent_kafka.schema_registry.serde import RuleConditionError, RuleContext, RuleExecutor
 from confluent_kafka.serialization import MessageField, SerializationContext, SerializationError
 
 
@@ -1997,6 +1997,136 @@ def test_avro_encryption_variant_with_cel_condition():
     deser = AvroDeserializer(client, rule_conf=rule_conf)
     executor.executor.client = dek_client
     assert deser(obj_bytes, ser_ctx) == {'payload': payload}
+
+
+def test_avro_untagged_rule_keeps_unchanged_variant():
+    # An untagged rule walks into the variant but changes only the string, so the caller's
+    # own Variant stays in place
+    conf = {'url': _BASE_URL}
+    client = SchemaRegistryClient.new_client(conf)
+    ser_conf = {'auto.register.schemas': False, 'use.latest.version': True}
+    schema = {
+        'type': 'record',
+        'name': 'User',
+        'fields': [
+            {'name': 'name', 'type': 'string', 'confluent:tags': ['PII']},
+            {'name': 'payload', 'type': _VARIANT_SCHEMA},
+        ],
+    }
+    rule = Rule(
+        "test-cel",
+        "",
+        RuleKind.TRANSFORM,
+        RuleMode.WRITE,
+        "CEL_FIELD",
+        None,
+        None,
+        "typeName == 'STRING' ; value + '-suffix'",
+        None,
+        None,
+        False,
+    )
+    client.register_schema(_SUBJECT, Schema(json.dumps(schema), "AVRO", [], None, RuleSet(None, [rule])))
+    ser = AvroSerializer(client, schema_str=None, conf=ser_conf)
+    ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
+    payload = _variant(1)
+    obj = {'name': 'alice', 'payload': payload}
+    obj_bytes = ser(obj, ser_ctx)
+    assert obj['name'] == 'alice-suffix'
+    assert obj['payload'] is payload
+
+    deser = AvroDeserializer(client)
+    assert deser(obj_bytes, ser_ctx) == {'name': 'alice-suffix', 'payload': _variant(1)}
+
+
+class _RenameSizeExecutor(RuleExecutor):
+    # A migration that, unlike JSONata here, accepts bytes values (JSONata takes JSON types only)
+
+    def type(self) -> str:
+        return "TEST_RENAME_SIZE"
+
+    def transform(self, ctx: RuleContext, message):
+        message = dict(message)
+        message['height'] = message.pop('size')
+        return message
+
+
+def test_avro_encryption_variant_with_migration():
+    # The migration runs on the raw record too; the variant becomes a Variant after decryption
+    executor = FieldEncryptionExecutor.register_with_clock(FakeClock())
+    RuleRegistry.register_rule_executor(_RenameSizeExecutor())
+
+    conf = {'url': _BASE_URL}
+    client = SchemaRegistryClient.new_client(conf)
+    rule_conf = {'secret': 'mysecret'}
+    client.set_config(_SUBJECT, ServerConfig(compatibility_group='application.version'))
+    encrypt_rule = Rule(
+        "test-encrypt",
+        "",
+        RuleKind.TRANSFORM,
+        RuleMode.WRITEREAD,
+        "ENCRYPT",
+        ["PII"],
+        RuleParams({"encrypt.kek.name": "kek1", "encrypt.kms.type": "local-kms", "encrypt.kms.key.id": "mykey"}),
+        None,
+        None,
+        "ERROR,NONE",
+        False,
+    )
+
+    def schema(name, size_field):
+        return {
+            'type': 'record',
+            'name': name,
+            'fields': [
+                {'name': 'payload', 'type': _VARIANT_SCHEMA, 'confluent:tags': ['PII']},
+                {'name': size_field, 'type': 'int'},
+            ],
+        }
+
+    client.register_schema(
+        _SUBJECT,
+        Schema(
+            json.dumps(schema('old', 'size')),
+            "AVRO",
+            [],
+            Metadata(None, MetadataProperties({"application.version": "v1"}), None),
+            RuleSet(None, [encrypt_rule]),
+        ),
+    )
+    upgrade = Rule(
+        "test-rename", "", RuleKind.TRANSFORM, RuleMode.UPGRADE, "TEST_RENAME_SIZE", None, None, None, None, None, False
+    )
+    client.register_schema(
+        _SUBJECT,
+        Schema(
+            json.dumps(schema('new', 'height')),
+            "AVRO",
+            [],
+            Metadata(None, MetadataProperties({"application.version": "v2"}), None),
+            RuleSet([upgrade], [encrypt_rule]),
+        ),
+    )
+
+    ser_conf = {
+        'auto.register.schemas': False,
+        'use.latest.version': False,
+        'use.latest.with.metadata': {'application.version': 'v1'},
+    }
+    ser = AvroSerializer(client, schema_str=None, conf=ser_conf, rule_conf=rule_conf)
+    dek_client = executor.executor.client
+    ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
+    with mock.patch.object(Cryptor, 'encrypt', autospec=True, side_effect=Cryptor.encrypt) as encrypt:
+        obj_bytes = ser({'payload': _variant(1), 'size': 123}, ser_ctx)
+    assert encrypt.call_count == 2
+
+    deser_conf = {'use.latest.with.metadata': {'application.version': 'v2'}}
+    deser = AvroDeserializer(client, conf=deser_conf, rule_conf=rule_conf)
+    executor.executor.client = dek_client
+    with mock.patch.object(Cryptor, 'decrypt', autospec=True, side_effect=Cryptor.decrypt) as decrypt:
+        obj2 = deser(obj_bytes, ser_ctx)
+    assert decrypt.call_count == 2
+    assert obj2 == {'payload': _variant(1), 'height': 123}
 
 
 def test_avro_jsonata_with_cel():
