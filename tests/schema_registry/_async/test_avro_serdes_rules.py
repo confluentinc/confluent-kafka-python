@@ -15,9 +15,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
+import copy
 import json
 import time
 from datetime import datetime, timedelta
+from unittest import mock
 
 import pytest
 from fastavro._logical_readers import UUID
@@ -29,6 +31,7 @@ from confluent_kafka.schema_registry import (
     Schema,
 )
 from confluent_kafka.schema_registry.avro import AsyncAvroDeserializer, AsyncAvroSerializer
+from confluent_kafka.schema_registry.confluent.type.variant_utils import Variant, VariantError, parse_json
 from confluent_kafka.schema_registry.rule_registry import RuleOverride, RuleRegistry
 from confluent_kafka.schema_registry.rules.cel.cel_executor import CelExecutor
 from confluent_kafka.schema_registry.rules.cel.cel_field_executor import CelFieldExecutor
@@ -40,6 +43,7 @@ from confluent_kafka.schema_registry.rules.encryption.dek_registry.dek_registry_
 )
 from confluent_kafka.schema_registry.rules.encryption.encrypt_executor import (
     Clock,
+    Cryptor,
     EncryptionExecutor,
     FieldEncryptionExecutor,
 )
@@ -56,7 +60,7 @@ from confluent_kafka.schema_registry.schema_registry_client import (
     SchemaReference,
     ServerConfig,
 )
-from confluent_kafka.schema_registry.serde import RuleConditionError
+from confluent_kafka.schema_registry.serde import RuleConditionError, RuleContext, RuleExecutor
 from confluent_kafka.serialization import MessageField, SerializationContext, SerializationError
 
 
@@ -1809,6 +1813,320 @@ async def test_avro_encryption_with_union():
     executor.executor.client = dek_client
     obj2 = await deser(obj_bytes, ser_ctx)
     assert obj == obj2
+
+
+_VARIANT_SCHEMA = {
+    'type': 'record',
+    'name': 'confluent.type.Variant',
+    'logicalType': 'variant',
+    'fields': [
+        {'name': 'metadata', 'type': 'bytes'},
+        {'name': 'value', 'type': 'bytes'},
+    ],
+}
+
+
+def _variant(i: int = 0) -> Variant:
+    return Variant(bytes([i * 4]), b'\x01\x00\x00')
+
+
+async def _new_avro_variant_serdes(payload_type, rule_tags):
+    executor = FieldEncryptionExecutor.register_with_clock(FakeClock())
+
+    conf = {'url': _BASE_URL}
+    client = AsyncSchemaRegistryClient.new_client(conf)
+    ser_conf = {'auto.register.schemas': False, 'use.latest.version': True}
+    rule_conf = {'secret': 'mysecret'}
+    schema = {
+        'type': 'record',
+        'name': 'User',
+        'namespace': 'example.avro',
+        'fields': [
+            {'name': 'payload', 'type': payload_type, 'confluent:tags': ['PII']},
+        ],
+    }
+
+    rule = Rule(
+        "test-encrypt",
+        "",
+        RuleKind.TRANSFORM,
+        RuleMode.WRITEREAD,
+        "ENCRYPT",
+        rule_tags,
+        RuleParams({"encrypt.kek.name": "kek1", "encrypt.kms.type": "local-kms", "encrypt.kms.key.id": "mykey"}),
+        None,
+        None,
+        "ERROR,NONE",
+        False,
+    )
+    await client.register_schema(_SUBJECT, Schema(json.dumps(schema), "AVRO", [], None, RuleSet(None, [rule])))
+    ser = await AsyncAvroSerializer(client, schema_str=None, conf=ser_conf, rule_conf=rule_conf)
+    deser = await AsyncAvroDeserializer(client, rule_conf=rule_conf)
+    return executor, ser, deser
+
+
+async def _check_avro_variant_encryption(payload_type, payload, expected_encryptions, rule_tags=None):
+    executor, ser, deser = await _new_avro_variant_serdes(payload_type, ['PII'] if rule_tags is None else rule_tags)
+    obj = {'payload': payload}
+    expected = copy.deepcopy(obj)
+    dek_client = executor.executor.client
+    ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
+    with mock.patch.object(Cryptor, 'encrypt', autospec=True, side_effect=Cryptor.encrypt) as encrypt:
+        obj_bytes = await ser(obj, ser_ctx)
+    assert encrypt.call_count == expected_encryptions
+
+    executor.executor.client = dek_client
+    with mock.patch.object(Cryptor, 'decrypt', autospec=True, side_effect=Cryptor.decrypt) as decrypt:
+        obj2 = await deser(obj_bytes, ser_ctx)
+    assert decrypt.call_count == expected_encryptions
+    assert obj2 == expected
+
+
+async def test_avro_encryption_variant():
+    await _check_avro_variant_encryption(_VARIANT_SCHEMA, _variant(), 2)
+
+
+async def test_avro_encryption_variant_in_union():
+    await _check_avro_variant_encryption(['null', 'string', _VARIANT_SCHEMA], _variant(), 2)
+
+
+async def test_avro_encryption_variant_raw_record():
+    # The raw {metadata, value} form the writer also takes; it reads back as a Variant
+    executor, ser, deser = await _new_avro_variant_serdes(_VARIANT_SCHEMA, ['PII'])
+    dek_client = executor.executor.client
+    ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
+    obj_bytes = await ser({'payload': {'metadata': b'\x01\x00\x00', 'value': b'\x04'}}, ser_ctx)
+    executor.executor.client = dek_client
+    assert await deser(obj_bytes, ser_ctx) == {'payload': _variant(1)}
+
+
+async def test_avro_encryption_array_of_variants():
+    await _check_avro_variant_encryption({'type': 'array', 'items': _VARIANT_SCHEMA}, [_variant(0), _variant(1)], 4)
+
+
+async def test_avro_encryption_map_of_variants():
+    payload = {'a': _variant(0), 'b': _variant(1)}
+    await _check_avro_variant_encryption({'type': 'map', 'values': _VARIANT_SCHEMA}, payload, 4)
+
+
+async def test_avro_encryption_variant_with_other_tag():
+    await _check_avro_variant_encryption(_VARIANT_SCHEMA, _variant(), 0, ['PII2'])
+
+
+async def test_avro_encryption_variant_untagged_rule():
+    # A rule with no tags walks into the variant and encrypts its metadata and value
+    await _check_avro_variant_encryption(_VARIANT_SCHEMA, _variant(), 2, [])
+
+
+async def test_avro_encryption_invalid_variant_fails_on_read():
+    # A decrypted variant is validated as an unencrypted one is
+    executor, ser, deser = await _new_avro_variant_serdes(_VARIANT_SCHEMA, ['PII'])
+    dek_client = executor.executor.client
+    ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
+    obj_bytes = await ser({'payload': {'metadata': b'\x00\x00\x00', 'value': b'\x00'}}, ser_ctx)
+    executor.executor.client = dek_client
+    with pytest.raises(VariantError):
+        await deser(obj_bytes, ser_ctx)
+
+
+async def test_avro_variant_without_rules():
+    conf = {'url': _BASE_URL}
+    client = AsyncSchemaRegistryClient.new_client(conf)
+    ser_conf = {'auto.register.schemas': False, 'use.latest.version': True}
+    schema = {'type': 'record', 'name': 'User', 'fields': [{'name': 'payload', 'type': _VARIANT_SCHEMA}]}
+    await client.register_schema(_SUBJECT, Schema(json.dumps(schema), "AVRO"))
+    ser = await AsyncAvroSerializer(client, schema_str=None, conf=ser_conf)
+    deser = await AsyncAvroDeserializer(client)
+    ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
+    obj_bytes = await ser({'payload': _variant()}, ser_ctx)
+    assert await deser(obj_bytes, ser_ctx) == {'payload': _variant()}
+
+
+async def test_avro_encryption_variant_with_cel_condition():
+    # The read rules see the variant as its raw record; CEL still reads it as a variant.
+    # The condition comes first, so it sees plaintext both ways.
+    executor = FieldEncryptionExecutor.register_with_clock(FakeClock())
+
+    conf = {'url': _BASE_URL}
+    client = AsyncSchemaRegistryClient.new_client(conf)
+    ser_conf = {'auto.register.schemas': False, 'use.latest.version': True}
+    rule_conf = {'secret': 'mysecret'}
+    schema = {
+        'type': 'record',
+        'name': 'User',
+        'fields': [{'name': 'payload', 'type': _VARIANT_SCHEMA, 'confluent:tags': ['PII']}],
+    }
+    cel_rule = Rule(
+        "test-cel",
+        "",
+        RuleKind.CONDITION,
+        RuleMode.WRITEREAD,
+        "CEL",
+        None,
+        None,
+        "variants.type(message.payload) == 'object' && "
+        "variants.as(variants.path(message.payload, '$.name'), 'string') == 'alice'",
+        None,
+        None,
+        False,
+    )
+    encrypt_rule = Rule(
+        "test-encrypt",
+        "",
+        RuleKind.TRANSFORM,
+        RuleMode.WRITEREAD,
+        "ENCRYPT",
+        ["PII"],
+        RuleParams({"encrypt.kek.name": "kek1", "encrypt.kms.type": "local-kms", "encrypt.kms.key.id": "mykey"}),
+        None,
+        None,
+        "ERROR,NONE",
+        False,
+    )
+    await client.register_schema(
+        _SUBJECT, Schema(json.dumps(schema), "AVRO", [], None, RuleSet(None, [cel_rule, encrypt_rule]))
+    )
+    payload = parse_json('{"name": "alice"}')
+    ser = await AsyncAvroSerializer(client, schema_str=None, conf=ser_conf, rule_conf=rule_conf)
+    dek_client = executor.executor.client
+    ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
+    with mock.patch.object(Cryptor, 'encrypt', autospec=True, side_effect=Cryptor.encrypt) as encrypt:
+        obj_bytes = await ser({'payload': payload}, ser_ctx)
+    assert encrypt.call_count == 2
+
+    deser = await AsyncAvroDeserializer(client, rule_conf=rule_conf)
+    executor.executor.client = dek_client
+    assert await deser(obj_bytes, ser_ctx) == {'payload': payload}
+
+
+async def test_avro_untagged_rule_keeps_unchanged_variant():
+    # An untagged rule walks into the variant but changes only the string, so the caller's
+    # own Variant stays in place
+    conf = {'url': _BASE_URL}
+    client = AsyncSchemaRegistryClient.new_client(conf)
+    ser_conf = {'auto.register.schemas': False, 'use.latest.version': True}
+    schema = {
+        'type': 'record',
+        'name': 'User',
+        'fields': [
+            {'name': 'name', 'type': 'string', 'confluent:tags': ['PII']},
+            {'name': 'payload', 'type': _VARIANT_SCHEMA},
+        ],
+    }
+    rule = Rule(
+        "test-cel",
+        "",
+        RuleKind.TRANSFORM,
+        RuleMode.WRITE,
+        "CEL_FIELD",
+        None,
+        None,
+        "typeName == 'STRING' ; value + '-suffix'",
+        None,
+        None,
+        False,
+    )
+    await client.register_schema(_SUBJECT, Schema(json.dumps(schema), "AVRO", [], None, RuleSet(None, [rule])))
+    ser = await AsyncAvroSerializer(client, schema_str=None, conf=ser_conf)
+    ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
+    payload = _variant(1)
+    obj = {'name': 'alice', 'payload': payload}
+    obj_bytes = await ser(obj, ser_ctx)
+    assert obj['name'] == 'alice-suffix'
+    assert obj['payload'] is payload
+
+    deser = await AsyncAvroDeserializer(client)
+    assert await deser(obj_bytes, ser_ctx) == {'name': 'alice-suffix', 'payload': _variant(1)}
+
+
+class _RenameSizeExecutor(RuleExecutor):
+    # A migration that, unlike JSONata here, accepts bytes values (JSONata takes JSON types only)
+
+    def type(self) -> str:
+        return "TEST_RENAME_SIZE"
+
+    def transform(self, ctx: RuleContext, message):
+        message = dict(message)
+        message['height'] = message.pop('size')
+        return message
+
+
+async def test_avro_encryption_variant_with_migration():
+    # The migration runs on the raw record too; the variant becomes a Variant after decryption
+    executor = FieldEncryptionExecutor.register_with_clock(FakeClock())
+    RuleRegistry.register_rule_executor(_RenameSizeExecutor())
+
+    conf = {'url': _BASE_URL}
+    client = AsyncSchemaRegistryClient.new_client(conf)
+    rule_conf = {'secret': 'mysecret'}
+    await client.set_config(_SUBJECT, ServerConfig(compatibility_group='application.version'))
+    encrypt_rule = Rule(
+        "test-encrypt",
+        "",
+        RuleKind.TRANSFORM,
+        RuleMode.WRITEREAD,
+        "ENCRYPT",
+        ["PII"],
+        RuleParams({"encrypt.kek.name": "kek1", "encrypt.kms.type": "local-kms", "encrypt.kms.key.id": "mykey"}),
+        None,
+        None,
+        "ERROR,NONE",
+        False,
+    )
+
+    def schema(name, size_field):
+        return {
+            'type': 'record',
+            'name': name,
+            'fields': [
+                {'name': 'payload', 'type': _VARIANT_SCHEMA, 'confluent:tags': ['PII']},
+                {'name': size_field, 'type': 'int'},
+            ],
+        }
+
+    await client.register_schema(
+        _SUBJECT,
+        Schema(
+            json.dumps(schema('old', 'size')),
+            "AVRO",
+            [],
+            Metadata(None, MetadataProperties({"application.version": "v1"}), None),
+            RuleSet(None, [encrypt_rule]),
+        ),
+    )
+    upgrade = Rule(
+        "test-rename", "", RuleKind.TRANSFORM, RuleMode.UPGRADE, "TEST_RENAME_SIZE", None, None, None, None, None, False
+    )
+    await client.register_schema(
+        _SUBJECT,
+        Schema(
+            json.dumps(schema('new', 'height')),
+            "AVRO",
+            [],
+            Metadata(None, MetadataProperties({"application.version": "v2"}), None),
+            RuleSet([upgrade], [encrypt_rule]),
+        ),
+    )
+
+    ser_conf = {
+        'auto.register.schemas': False,
+        'use.latest.version': False,
+        'use.latest.with.metadata': {'application.version': 'v1'},
+    }
+    ser = await AsyncAvroSerializer(client, schema_str=None, conf=ser_conf, rule_conf=rule_conf)
+    dek_client = executor.executor.client
+    ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
+    with mock.patch.object(Cryptor, 'encrypt', autospec=True, side_effect=Cryptor.encrypt) as encrypt:
+        obj_bytes = await ser({'payload': _variant(1), 'size': 123}, ser_ctx)
+    assert encrypt.call_count == 2
+
+    deser_conf = {'use.latest.with.metadata': {'application.version': 'v2'}}
+    deser = await AsyncAvroDeserializer(client, conf=deser_conf, rule_conf=rule_conf)
+    executor.executor.client = dek_client
+    with mock.patch.object(Cryptor, 'decrypt', autospec=True, side_effect=Cryptor.decrypt) as decrypt:
+        obj2 = await deser(obj_bytes, ser_ctx)
+    assert decrypt.call_count == 2
+    assert obj2 == {'payload': _variant(1), 'height': 123}
 
 
 async def test_avro_jsonata_with_cel():

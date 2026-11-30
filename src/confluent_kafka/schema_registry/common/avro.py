@@ -26,6 +26,8 @@ from confluent_kafka.schema_registry.serde import (
 
 from .schema_registry_client import RuleKind, Schema
 
+VARIANT_LOGICAL_TYPE = "variant"
+
 
 # The Avro `variant` logical type: a record {metadata: bytes, value: bytes} carrying a
 # Spark/Parquet Variant. A field with this logical type decodes to / encodes from a Variant,
@@ -61,6 +63,9 @@ __all__ = [
     'parse_schema_with_repo',
     'transform',
     '_transform_field',
+    'has_domain_rules',
+    'without_variant_logical_type',
+    'variants_from_raw',
     'validate_message',
     'get_type',
     '_disjoint',
@@ -184,6 +189,15 @@ def transform(
             # reference guards the record case, and only the record case, the same way.
             if message is None:
                 return message
+            if schema.get("logicalType") == VARIANT_LOGICAL_TYPE:
+                if _rule_names_field_tags(ctx):
+                    # Handed as one value to a rule naming its tags, as in Protobuf
+                    return field_transform(ctx, field_ctx, message)  # type: ignore[arg-type]
+                if isinstance(message, Variant) and not ctx.rule.tags:
+                    # A rule with no tags walks into the variant's raw record, as Java does. The
+                    # caller's Variant stays in place unless a rule changed it.
+                    walked = transform(ctx, schema, _variant_to_avro(message, schema), field_transform)
+                    return message if walked == _variant_to_avro(message, schema) else walked
             if not isinstance(message, dict):
                 log.warning("Incompatible message type for record schema")
                 return message
@@ -199,6 +213,71 @@ def transform(
         if not rule_tags or not _disjoint(set(rule_tags), field_ctx.tags):
             return field_transform(ctx, field_ctx, message)
     return message
+
+
+def _rule_names_field_tags(ctx: RuleContext) -> bool:
+    field_ctx = ctx.current_field()
+    rule_tags = ctx.rule.tags
+    return field_ctx is not None and bool(rule_tags) and not _disjoint(set(rule_tags), field_ctx.tags)
+
+
+def has_domain_rules(schema: Optional[Schema]) -> bool:
+    """Whether the schema has domain rules; its variants are then decoded raw and only become
+    Variants after the read rules have run, since a rule may hold ciphertext in them."""
+    return schema is not None and schema.rule_set is not None and bool(schema.rule_set.domain_rules)
+
+
+def without_variant_logical_type(schema: AvroSchema) -> AvroSchema:
+    """A copy of a parsed schema that decodes each variant to its raw {metadata, value} record,
+    or the schema itself if it has no variant."""
+    copy = deepcopy(schema)
+    return copy if _strip_variant_logical_type(copy, set()) else schema
+
+
+def _strip_variant_logical_type(node, seen: Set[int]) -> bool:
+    changed = False
+    if isinstance(node, dict):
+        if id(node) in seen:
+            return False
+        seen.add(id(node))
+        if node.get("type") == "record" and node.get("logicalType") == VARIANT_LOGICAL_TYPE:
+            del node["logicalType"]
+            changed = True
+        for value in node.values():
+            changed = _strip_variant_logical_type(value, seen) or changed
+    elif isinstance(node, list):
+        for value in node:
+            changed = _strip_variant_logical_type(value, seen) or changed
+    return changed
+
+
+def variants_from_raw(schema: AvroSchema, datum: AvroMessage) -> AvroMessage:
+    """Turns each raw {metadata, value} variant record in a datum decoded with
+    :func:`without_variant_logical_type` into a Variant, validated as the reader does."""
+    if datum is None:
+        return datum
+    if isinstance(schema, list):
+        subschema, subdatum = _resolve_union(schema, datum)
+        if subschema is None:
+            return datum
+        converted = variants_from_raw(subschema, subdatum)
+        if isinstance(datum, tuple) and len(datum) == 2:
+            return (datum[0], converted)
+        return converted
+    if not isinstance(schema, dict):
+        return datum
+    schema_type = schema.get("type")
+    if schema_type == "array" and isinstance(datum, list):
+        return [variants_from_raw(schema["items"], item) for item in datum]
+    if schema_type == "map" and isinstance(datum, dict):
+        return {key: variants_from_raw(schema["values"], value) for key, value in datum.items()}
+    if schema_type == "record" and isinstance(datum, dict):
+        if schema.get("logicalType") == VARIANT_LOGICAL_TYPE:
+            return _variant_from_avro(datum, schema)
+        for field in schema["fields"]:
+            if field["name"] in datum:
+                datum[field["name"]] = variants_from_raw(field["type"], datum[field["name"]])
+    return datum
 
 
 def _transform_field(ctx: RuleContext, schema: dict, field: dict, message: dict, field_transform: FieldTransform):
