@@ -1922,6 +1922,47 @@ async def test_avro_encryption_variant_untagged_rule():
     await _check_avro_variant_encryption(_VARIANT_SCHEMA, _variant(), 2, [])
 
 
+async def test_avro_encryption_variant_in_union_untagged_rule():
+    await _check_avro_variant_encryption(['null', 'string', _VARIANT_SCHEMA], _variant(), 2, [])
+
+
+async def test_avro_encryption_array_of_variants_untagged_rule():
+    payload = [_variant(0), _variant(1)]
+    await _check_avro_variant_encryption({'type': 'array', 'items': _VARIANT_SCHEMA}, payload, 4, [])
+
+
+async def test_avro_encryption_map_of_variants_untagged_rule():
+    payload = {'a': _variant(0), 'b': _variant(1)}
+    await _check_avro_variant_encryption({'type': 'map', 'values': _VARIANT_SCHEMA}, payload, 4, [])
+
+
+async def test_avro_cel_field_untagged_variant():
+    # A rule with no tags reaches the variant's inner bytes
+    conf = {'url': _BASE_URL}
+    client = AsyncSchemaRegistryClient.new_client(conf)
+    ser_conf = {'auto.register.schemas': False, 'use.latest.version': True}
+    schema = {'type': 'record', 'name': 'User', 'fields': [{'name': 'payload', 'type': _VARIANT_SCHEMA}]}
+    rule = Rule(
+        "test-cel",
+        "",
+        RuleKind.TRANSFORM,
+        RuleMode.WRITE,
+        "CEL_FIELD",
+        None,
+        None,
+        "typeName == 'BYTES' && name == 'value' ? b'\\x0c\\x05' : value",
+        None,
+        None,
+        False,
+    )
+    await client.register_schema(_SUBJECT, Schema(json.dumps(schema), "AVRO", [], None, RuleSet(None, [rule])))
+    ser = await AsyncAvroSerializer(client, schema_str=None, conf=ser_conf)
+    deser = await AsyncAvroDeserializer(client)
+    ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
+    obj2 = await deser(await ser({'payload': _variant()}, ser_ctx), ser_ctx)
+    assert obj2 == {'payload': Variant(b'\x0c\x05', b'\x01\x00\x00')}
+
+
 async def test_avro_encryption_invalid_variant_fails_on_read():
     # A decrypted variant is validated as an unencrypted one is
     executor, ser, deser = await _new_avro_variant_serdes(_VARIANT_SCHEMA, ['PII'])

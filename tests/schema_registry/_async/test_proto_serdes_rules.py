@@ -484,6 +484,83 @@ async def test_proto_encryption_variant_untagged_rule():
     await _check_proto_variant_collection_encryption(True, [])
 
 
+async def test_proto_encryption_map_of_variants_untagged_rule():
+    await _check_proto_variant_collection_encryption(False, [])
+
+
+def _single_variant() -> variant_collections_pb2.SingleVariant:
+    obj = variant_collections_pb2.SingleVariant()
+    obj.data.metadata = b'\x01\x00\x00'
+    obj.data.value = b'\x00'
+    return obj
+
+
+async def _new_single_variant_serdes(rule):
+    conf = {'url': _BASE_URL}
+    client = AsyncSchemaRegistryClient.new_client(conf)
+    ser_conf = {'auto.register.schemas': False, 'use.latest.version': True, 'use.deprecated.format': False}
+    rule_conf = {'secret': 'mysecret'}
+    msg_type = variant_collections_pb2.SingleVariant
+    await client.register_schema(
+        _SUBJECT,
+        Schema(_schema_to_str(msg_type.DESCRIPTOR.file), "PROTOBUF", [], None, RuleSet(None, [rule])),
+    )
+    ser = await AsyncProtobufSerializer(msg_type, client, conf=ser_conf, rule_conf=rule_conf)
+    deser = await AsyncProtobufDeserializer(msg_type, {'use.deprecated.format': False}, client, rule_conf=rule_conf)
+    return ser, deser
+
+
+async def test_proto_encryption_single_variant_untagged_rule():
+    executor = FieldEncryptionExecutor.register_with_clock(FakeClock())
+    rule = Rule(
+        "test-encrypt",
+        "",
+        RuleKind.TRANSFORM,
+        RuleMode.WRITEREAD,
+        "ENCRYPT",
+        [],
+        RuleParams({"encrypt.kek.name": "kek1", "encrypt.kms.type": "local-kms", "encrypt.kms.key.id": "mykey"}),
+        None,
+        None,
+        "ERROR,NONE",
+        False,
+    )
+    ser, deser = await _new_single_variant_serdes(rule)
+    dek_client = executor.executor.client
+    ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
+    with mock.patch.object(Cryptor, 'encrypt', autospec=True, side_effect=Cryptor.encrypt) as encrypt:
+        obj_bytes = await ser(_single_variant(), ser_ctx)
+    assert encrypt.call_count == 2
+
+    executor.executor.client = dek_client
+    with mock.patch.object(Cryptor, 'decrypt', autospec=True, side_effect=Cryptor.decrypt) as decrypt:
+        obj2 = await deser(obj_bytes, ser_ctx)
+    assert decrypt.call_count == 2
+    assert obj2 == _single_variant()
+
+
+async def test_proto_cel_field_untagged_variant():
+    # A rule with no tags reaches the variant's inner bytes
+    rule = Rule(
+        "test-cel",
+        "",
+        RuleKind.TRANSFORM,
+        RuleMode.WRITE,
+        "CEL_FIELD",
+        None,
+        None,
+        "typeName == 'BYTES' && name == 'value' ? b'\\x0c\\x05' : value",
+        None,
+        None,
+        False,
+    )
+    ser, deser = await _new_single_variant_serdes(rule)
+    ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
+    obj2 = await deser(await ser(_single_variant(), ser_ctx), ser_ctx)
+    assert obj2.data.value == b'\x0c\x05'
+    assert obj2.data.metadata == b'\x01\x00\x00'
+
+
 async def test_proto_jsonata_fully_compatible():
     rule1_to_2 = "$merge([$sift($, function($v, $k) {$k != 'size'}), {'height': $.'size'}])"
     rule2_to_1 = "$merge([$sift($, function($v, $k) {$k != 'height'}), {'size': $.'height'}])"
