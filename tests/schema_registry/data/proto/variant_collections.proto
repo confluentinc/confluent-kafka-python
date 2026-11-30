@@ -10,3 +10,8 @@ message VariantCollections {
   repeated .confluent.type.Variant items = 1 [(.confluent.field_meta) = { tags: ["PII"] }];
   map<string, .confluent.type.Variant> entries = 2 [(.confluent.field_meta) = { tags: ["PII"] }];
 }
+
+// A lone tagged variant, so a rule with no tags meets no other field type.
+message SingleVariant {
+  .confluent.type.Variant data = 1 [(.confluent.field_meta) = { tags: ["PII"] }];
+}

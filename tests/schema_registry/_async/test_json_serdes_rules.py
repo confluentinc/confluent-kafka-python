@@ -1015,7 +1015,7 @@ async def _new_encryption_serializer(schema, tag, metadata=None):
         RuleKind.TRANSFORM,
         RuleMode.WRITEREAD,
         "ENCRYPT",
-        [tag],
+        [tag] if tag else [],
         RuleParams({"encrypt.kek.name": "kek1", "encrypt.kms.type": "local-kms", "encrypt.kms.key.id": "mykey"}),
         None,
         None,
@@ -1027,8 +1027,8 @@ async def _new_encryption_serializer(schema, tag, metadata=None):
     return executor, client, ser
 
 
-async def _check_json_encryption_rejected(schema, objs, metadata=None):
-    _, _, ser = await _new_encryption_serializer(schema, "PII", metadata)
+async def _check_json_encryption_rejected(schema, objs, metadata=None, tag="PII"):
+    _, _, ser = await _new_encryption_serializer(schema, tag, metadata)
     ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
     for obj in objs:
         with pytest.raises(SerializationError) as e:
@@ -1062,6 +1062,13 @@ async def test_json_encryption_variant():
         "type": "object",
     }
     await _check_json_encryption_rejected(schema, [{"payload": {"name": "alice"}}])
+
+
+async def test_json_encryption_variant_untagged_rule():
+    # A rule with no tags reaches the {} field too, and rejects it
+    await _check_json_encryption_rejected(
+        _variant_schema({}), [{"id": "1", "profile": {"ssn": "123-45-6789"}}], tag=None
+    )
 
 
 async def test_json_encryption_nullable_variant():

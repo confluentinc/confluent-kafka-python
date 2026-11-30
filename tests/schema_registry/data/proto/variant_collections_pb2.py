@@ -19,7 +19,7 @@ import confluent_kafka.schema_registry.confluent.meta_pb2 as confluent_dot_meta_
 import confluent_kafka.schema_registry.confluent.type.variant_pb2 as confluent_dot_type_dot_variant__pb2
 
 DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(
-    b'\n\x19variant_collections.proto\x12\x05tests\x1a\x14\x63onfluent/meta.proto\x1a\x1c\x63onfluent/type/variant.proto\"\xd2\x01\n\x12VariantCollections\x12\x30\n\x05items\x18\x01 \x03(\x0b\x32\x17.confluent.type.VariantB\x08\x82\x44\x05\x1a\x03PII\x12\x41\n\x07\x65ntries\x18\x02 \x03(\x0b\x32&.tests.VariantCollections.EntriesEntryB\x08\x82\x44\x05\x1a\x03PII\x1aG\n\x0c\x45ntriesEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12&\n\x05value\x18\x02 \x01(\x0b\x32\x17.confluent.type.Variant:\x02\x38\x01\x62\x06proto3'
+    b'\n\x19variant_collections.proto\x12\x05tests\x1a\x14\x63onfluent/meta.proto\x1a\x1c\x63onfluent/type/variant.proto\"\xd2\x01\n\x12VariantCollections\x12\x30\n\x05items\x18\x01 \x03(\x0b\x32\x17.confluent.type.VariantB\x08\x82\x44\x05\x1a\x03PII\x12\x41\n\x07\x65ntries\x18\x02 \x03(\x0b\x32&.tests.VariantCollections.EntriesEntryB\x08\x82\x44\x05\x1a\x03PII\x1aG\n\x0c\x45ntriesEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12&\n\x05value\x18\x02 \x01(\x0b\x32\x17.confluent.type.Variant:\x02\x38\x01\"@\n\rSingleVariant\x12/\n\x04\x64\x61ta\x18\x01 \x01(\x0b\x32\x17.confluent.type.VariantB\x08\x82\x44\x05\x1a\x03PIIb\x06proto3'
 )
 
 _globals = globals()
@@ -33,8 +33,12 @@ if not _descriptor._USE_C_DESCRIPTORS:
     _globals['_VARIANTCOLLECTIONS'].fields_by_name['items']._serialized_options = b'\202D\005\032\003PII'
     _globals['_VARIANTCOLLECTIONS'].fields_by_name['entries']._loaded_options = None
     _globals['_VARIANTCOLLECTIONS'].fields_by_name['entries']._serialized_options = b'\202D\005\032\003PII'
+    _globals['_SINGLEVARIANT'].fields_by_name['data']._loaded_options = None
+    _globals['_SINGLEVARIANT'].fields_by_name['data']._serialized_options = b'\202D\005\032\003PII'
     _globals['_VARIANTCOLLECTIONS']._serialized_start = 89
     _globals['_VARIANTCOLLECTIONS']._serialized_end = 299
     _globals['_VARIANTCOLLECTIONS_ENTRIESENTRY']._serialized_start = 228
     _globals['_VARIANTCOLLECTIONS_ENTRIESENTRY']._serialized_end = 299
+    _globals['_SINGLEVARIANT']._serialized_start = 301
+    _globals['_SINGLEVARIANT']._serialized_end = 365
 # @@protoc_insertion_point(module_scope)
