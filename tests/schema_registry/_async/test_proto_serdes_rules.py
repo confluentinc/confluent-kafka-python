@@ -24,6 +24,7 @@ tests/schema_registry/conftest.py.
 import os
 import sys
 import time
+from unittest import mock
 
 import pytest
 
@@ -37,6 +38,7 @@ from confluent_kafka.schema_registry.rules.encryption.awskms.aws_driver import A
 from confluent_kafka.schema_registry.rules.encryption.azurekms.azure_driver import AzureKmsDriver
 from confluent_kafka.schema_registry.rules.encryption.encrypt_executor import (
     Clock,
+    Cryptor,
     EncryptionExecutor,
     FieldEncryptionExecutor,
 )
@@ -65,6 +67,8 @@ from tests.schema_registry.data.proto import (  # noqa: E402
     map_widget_pb2,
     newerwidget_pb2,
     newwidget_pb2,
+    value_types_pb2,
+    variant_collections_pb2,
     widget_pb2,
 )
 
@@ -368,6 +372,116 @@ async def test_proto_payload_encryption():
     executor.client = dek_client
     obj2 = await deser(obj_bytes, ser_ctx)
     assert obj == obj2
+
+
+async def test_proto_encryption_variant():
+    executor = FieldEncryptionExecutor.register_with_clock(FakeClock())
+
+    conf = {'url': _BASE_URL}
+    client = AsyncSchemaRegistryClient.new_client(conf)
+    ser_conf = {'auto.register.schemas': False, 'use.latest.version': True, 'use.deprecated.format': False}
+    rule_conf = {'secret': 'mysecret'}
+    rule = Rule(
+        "test-encrypt",
+        "",
+        RuleKind.TRANSFORM,
+        RuleMode.WRITEREAD,
+        "ENCRYPT",
+        ["DATA"],
+        RuleParams({"encrypt.kek.name": "kek1", "encrypt.kms.type": "local-kms", "encrypt.kms.key.id": "mykey"}),
+        None,
+        None,
+        "ERROR,NONE",
+        False,
+    )
+    await client.register_schema(
+        _SUBJECT,
+        Schema(_schema_to_str(value_types_pb2.ValueTypes.DESCRIPTOR.file), "PROTOBUF", [], None, RuleSet(None, [rule])),
+    )
+    obj = value_types_pb2.ValueTypes()
+    obj.data.metadata = b'\x01\x00\x00'
+    obj.data.value = b'\x00'
+    ser = await AsyncProtobufSerializer(value_types_pb2.ValueTypes, client, conf=ser_conf, rule_conf=rule_conf)
+    dek_client = executor.executor.client
+    ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
+    with mock.patch.object(Cryptor, 'encrypt', autospec=True, side_effect=Cryptor.encrypt) as encrypt:
+        obj_bytes = await ser(obj, ser_ctx)
+    assert encrypt.call_count == 2
+
+    deser_conf = {'use.deprecated.format': False}
+    deser = await AsyncProtobufDeserializer(value_types_pb2.ValueTypes, deser_conf, client, rule_conf=rule_conf)
+    executor.executor.client = dek_client
+    with mock.patch.object(Cryptor, 'decrypt', autospec=True, side_effect=Cryptor.decrypt) as decrypt:
+        obj2 = await deser(obj_bytes, ser_ctx)
+    assert decrypt.call_count == 2
+    assert obj2.data.metadata == b'\x01\x00\x00'
+    assert obj2.data.value == b'\x00'
+
+
+def _variant_collections(with_items: bool) -> variant_collections_pb2.VariantCollections:
+    obj = variant_collections_pb2.VariantCollections()
+    for i in range(2):
+        variant = obj.items.add() if with_items else obj.entries[f'k{i}']
+        variant.metadata = b'\x01\x00\x00'
+        variant.value = bytes([i])
+    return obj
+
+
+async def _check_proto_variant_collection_encryption(with_items: bool, rule_tags=None):
+    executor = FieldEncryptionExecutor.register_with_clock(FakeClock())
+
+    conf = {'url': _BASE_URL}
+    client = AsyncSchemaRegistryClient.new_client(conf)
+    ser_conf = {'auto.register.schemas': False, 'use.latest.version': True, 'use.deprecated.format': False}
+    rule_conf = {'secret': 'mysecret'}
+    rule = Rule(
+        "test-encrypt",
+        "",
+        RuleKind.TRANSFORM,
+        RuleMode.WRITEREAD,
+        "ENCRYPT",
+        ["PII"] if rule_tags is None else rule_tags,
+        RuleParams({"encrypt.kek.name": "kek1", "encrypt.kms.type": "local-kms", "encrypt.kms.key.id": "mykey"}),
+        None,
+        None,
+        "ERROR,NONE",
+        False,
+    )
+    msg_type = variant_collections_pb2.VariantCollections
+    await client.register_schema(
+        _SUBJECT,
+        Schema(_schema_to_str(msg_type.DESCRIPTOR.file), "PROTOBUF", [], None, RuleSet(None, [rule])),
+    )
+    obj = _variant_collections(with_items)
+    ser = await AsyncProtobufSerializer(msg_type, client, conf=ser_conf, rule_conf=rule_conf)
+    dek_client = executor.executor.client
+    ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
+    with mock.patch.object(Cryptor, 'encrypt', autospec=True, side_effect=Cryptor.encrypt) as encrypt:
+        obj_bytes = await ser(obj, ser_ctx)
+    # metadata and value of each of the two variants
+    assert encrypt.call_count == 4
+    assert obj != _variant_collections(with_items)
+
+    deser_conf = {'use.deprecated.format': False}
+    deser = await AsyncProtobufDeserializer(msg_type, deser_conf, client, rule_conf=rule_conf)
+    executor.executor.client = dek_client
+    with mock.patch.object(Cryptor, 'decrypt', autospec=True, side_effect=Cryptor.decrypt) as decrypt:
+        obj2 = await deser(obj_bytes, ser_ctx)
+    assert decrypt.call_count == 4
+    assert obj2 == _variant_collections(with_items)
+
+
+async def test_proto_encryption_repeated_variant():
+    await _check_proto_variant_collection_encryption(True)
+
+
+async def test_proto_encryption_map_of_variants():
+    await _check_proto_variant_collection_encryption(False)
+
+
+async def test_proto_encryption_variant_untagged_rule():
+    # A rule with no tags walks into each variant and encrypts its metadata and value
+    await _check_proto_variant_collection_encryption(True, [])
 
 
 async def test_proto_jsonata_fully_compatible():

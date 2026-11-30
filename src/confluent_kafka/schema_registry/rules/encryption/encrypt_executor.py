@@ -19,11 +19,13 @@ import threading
 import time
 from typing import Any, List, Optional, Tuple
 
+from google.protobuf.message import Message
 from tink import KmsClient, TinkError, aead, daead, kms_client_from_uri, register_kms_client
 from tink.core import Registry
 from tink.proto import aes_siv_pb2, tink_pb2
 
 from confluent_kafka.schema_registry import _MAGIC_BYTE_V0, RuleMode, SchemaRegistryError
+from confluent_kafka.schema_registry.confluent.type.variant_utils import Variant
 from confluent_kafka.schema_registry.rule_registry import RuleRegistry
 from confluent_kafka.schema_registry.rules.encryption.dek_registry.dek_registry_client import (
     Dek,
@@ -58,6 +60,8 @@ ENCRYPT_DEK_EXPIRY_DAYS = "encrypt.dek.expiry.days"
 ENCRYPT_ALTERNATE_KMS_KEY_IDS = "encrypt.alternate.kms.key.ids"
 
 MILLIS_IN_DAY = 24 * 60 * 60 * 1000
+
+_VARIANT_TYPE_NAME = "confluent.type.Variant"
 
 _CONTEXT_DELIMITER = ":"
 _CONTEXT_PREFIX = _CONTEXT_DELIMITER + "."
@@ -566,4 +570,31 @@ class FieldEncryptionExecutorTransform(object):
         self.executor_transform = executor_transform
 
     def transform(self, ctx: RuleContext, field_ctx: FieldContext, field_value: Any) -> Any:
-        return self.executor_transform.transform(ctx, field_ctx.field_type, field_value)
+        parts = _variant_parts(field_ctx, field_value)
+        if parts is None:
+            return self.executor_transform.transform(ctx, field_ctx.field_type, field_value)
+        # A variant handed over as one value: its metadata and value are encrypted separately
+        # as bytes, as two bytes fields would be.
+        metadata = self.executor_transform.transform(ctx, FieldType.BYTES, parts[0])
+        value = self.executor_transform.transform(ctx, FieldType.BYTES, parts[1])
+        if isinstance(field_value, Message):
+            result = type(field_value)()
+            result.metadata = metadata
+            result.value = value
+            return result
+        # Avro: the raw record, which the writer encodes and the reader turns into a Variant
+        return {"metadata": metadata, "value": value}
+
+
+def _variant_parts(field_ctx: FieldContext, field_value: Any) -> Optional[Tuple[bytes, bytes]]:
+    if isinstance(field_value, Message):
+        if field_value.DESCRIPTOR.full_name == _VARIANT_TYPE_NAME:
+            return field_value.metadata, field_value.value
+        return None
+    # The Avro walk hands over a record only for a variant, as a Variant or its raw record
+    if field_ctx.field_type == FieldType.RECORD:
+        if isinstance(field_value, Variant):
+            return field_value.metadata, field_value.standalone_value_bytes()
+        if isinstance(field_value, dict):
+            return field_value.get("metadata"), field_value.get("value")
+    return None
