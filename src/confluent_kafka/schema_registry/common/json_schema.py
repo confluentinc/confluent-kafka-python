@@ -180,11 +180,11 @@ def transform(
     one_of = schema.get("oneOf")
     if all_of is not None or any_of is not None or one_of is not None:
         if all_of is not None:
-            # An empty conjunct adds no constraint, so it is skipped when another conjunct gives a
+            # An untyped conjunct gives no type, so it is skipped when another conjunct gives a
             # concrete type; otherwise it is walked, and the field is treated as a variant.
             typed = any(_is_concrete(_resolve_references(s, ref_resolver)) for s in all_of)
             for subschema in all_of:
-                if typed and _is_empty_schema(_resolve_references(subschema, ref_resolver)):
+                if typed and _is_untyped_schema(_resolve_references(subschema, ref_resolver)):
                     continue
                 message = transform(ctx, subschema, ref_registry, ref_resolver, path, message, field_transform)
         elif one_of is not None:
@@ -236,7 +236,7 @@ def transform(
                         ctx, path, prop_name, message, prop_schema, ref_registry, ref_resolver, field_transform
                     )
         return message
-    # An empty schema lands here too, as FieldType.ANY, so an executor can reject it.
+    # An untyped schema lands here too, as FieldType.ANY, so an executor can reject it.
     if schema_type in (
         FieldType.ENUM,
         FieldType.STRING,
@@ -527,7 +527,7 @@ def _validate_subschema(
 
 
 def get_type(schema: JsonSchema) -> FieldType:
-    if _is_empty_schema(schema):
+    if _is_untyped_schema(schema):
         return FieldType.ANY
     if isinstance(schema, bool):
         return FieldType.COMBINED
@@ -560,29 +560,24 @@ def get_type(schema: JsonSchema) -> FieldType:
     return FieldType.NULL
 
 
-# Keywords that constrain a value; a schema with none of them is empty and accepts anything.
-_VALIDATION_KEYWORDS = frozenset("""
-    type enum const properties patternProperties additionalProperties required propertyNames
-    minProperties maxProperties dependencies dependentRequired dependentSchemas unevaluatedProperties
-    items prefixItems additionalItems contains minContains maxContains minItems maxItems uniqueItems
-    unevaluatedItems minLength maxLength pattern format minimum maximum exclusiveMinimum
-    exclusiveMaximum multipleOf allOf anyOf oneOf not if then else $ref $dynamicRef $recursiveRef
-    """.split())
+# Keywords the transform walk follows or picks a type from. A schema with none of them is untyped
+# (FieldType.ANY), whatever value constraints (minLength, minItems, ...) it carries.
+_TYPING_KEYWORDS = frozenset("type enum const properties items allOf anyOf oneOf $ref not if then else".split())
 
 # Keywords the transform walk passes over rather than transforming a value against.
 _PASSED_OVER_KEYWORDS = frozenset({"not", "if", "then", "else"})
 
 
-def _is_empty_schema(schema: Any) -> bool:
-    return schema is True or (isinstance(schema, dict) and not (schema.keys() & _VALIDATION_KEYWORDS))
+def _is_untyped_schema(schema: Any) -> bool:
+    return schema is True or (isinstance(schema, dict) and not (schema.keys() & _TYPING_KEYWORDS))
 
 
 def _is_concrete(schema: Any) -> bool:
     """Whether the transform walk transforms a value against this schema, rather than passing
-    over it as it does a not, conditional, false, empty or unresolved reference schema."""
+    over it as it does a not, conditional, false, untyped or unresolved reference schema."""
     if not isinstance(schema, dict) or "$ref" in schema:
         return False
-    return bool(schema.keys() & (_VALIDATION_KEYWORDS - _PASSED_OVER_KEYWORDS))
+    return bool(schema.keys() & (_TYPING_KEYWORDS - _PASSED_OVER_KEYWORDS))
 
 
 def _resolve_references(schema: Any, ref_resolver: Resolver) -> Any:

@@ -1124,6 +1124,28 @@ def test_json_encryption_empty_conjunct_by_reference():
     _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
 
 
+def test_json_encryption_typeless_string_constraint():
+    # Value constraints alone give no type, so the field is untyped and rejected
+    schema = _variant_schema({"minLength": 3, "confluent:tags": ["PII"]})
+    _check_json_encryption_rejected(schema, [{"id": "1", "profile": "secret"}])
+
+
+def test_json_encryption_typeless_array_constraint():
+    schema = _variant_schema({"minItems": 1, "confluent:tags": ["PII"]})
+    _check_json_encryption_rejected(schema, [{"id": "1", "profile": ["secret"]}])
+
+
+def test_json_encryption_typeless_container():
+    # Properties make a schema typed: the walk descends and encrypts the tagged string
+    schema = _variant_schema({"properties": {"name": {"type": "string", "confluent:tags": ["PII"]}}})
+    _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": {"name": "bob"}}, 1)
+
+
+def test_json_encryption_typeless_conjunct():
+    schema = _variant_schema({"allOf": [{"minLength": 3}, {"type": "string"}], "confluent:tags": ["PII"]})
+    _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
+
+
 def test_json_jsonata_fully_compatible():
     rule1_to_2 = "$merge([$sift($, function($v, $k) {$k != 'size'}), {'height': $.'size'}])"
     rule2_to_1 = "$merge([$sift($, function($v, $k) {$k != 'height'}), {'size': $.'height'}])"
