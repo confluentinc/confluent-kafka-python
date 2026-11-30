@@ -1187,6 +1187,13 @@ async def test_json_encryption_object_without_properties():
     await _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": {}}, 0)
 
 
+async def test_json_encryption_typeless_empty_properties():
+    # Typeless, with no property declared, the object is rejected whole as for a typed one
+    schema = _variant_schema({"properties": {}, "confluent:tags": ["PII"]})
+    await _check_json_encryption_rejected(schema, [{"id": "1", "profile": {"ssn": "secret"}}], type_name="MAP")
+    await _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": {}}, 0)
+
+
 async def test_json_encryption_map_of_strings():
     schema = _variant_schema({"type": "object", "additionalProperties": {"type": "string"}, "confluent:tags": ["PII"]})
     await _check_json_encryption_rejected(schema, [{"id": "1", "profile": {"k": "secret"}}], type_name="MAP")
