@@ -31,12 +31,14 @@ import pytest
 from confluent_kafka.schema_registry import (
     Metadata,
     MetadataProperties,
+    MetadataTags,
     Schema,
     SchemaRegistryClient,
 )
 from confluent_kafka.schema_registry.json_schema import JSONDeserializer, JSONSerializer
 from confluent_kafka.schema_registry.rules.cel.cel_executor import CelExecutor
 from confluent_kafka.schema_registry.rules.cel.cel_field_executor import CelFieldExecutor
+from confluent_kafka.schema_registry.rules.dlq.dlq_action import FieldRedactionExecutor
 from confluent_kafka.schema_registry.rules.encryption.awskms.aws_driver import AwsKmsDriver
 from confluent_kafka.schema_registry.rules.encryption.azurekms.azure_driver import AzureKmsDriver
 from confluent_kafka.schema_registry.rules.encryption.encrypt_executor import (
@@ -1000,7 +1002,7 @@ def _variant_schema(profile_schema):
     return {"type": "object", "properties": {"id": {"type": "string"}, "profile": profile_schema}}
 
 
-def _new_encryption_serializer(schema, tag):
+def _new_encryption_serializer(schema, tag, metadata=None):
     executor = FieldEncryptionExecutor.register_with_clock(FakeClock())
 
     conf = {'url': _BASE_URL}
@@ -1020,13 +1022,13 @@ def _new_encryption_serializer(schema, tag):
         "ERROR,NONE",
         False,
     )
-    client.register_schema(_SUBJECT, Schema(json.dumps(schema), "JSON", [], None, RuleSet(None, [rule])))
+    client.register_schema(_SUBJECT, Schema(json.dumps(schema), "JSON", [], metadata, RuleSet(None, [rule])))
     ser = JSONSerializer(json.dumps(schema), client, conf=ser_conf, rule_conf=rule_conf)
     return executor, client, ser
 
 
-def _check_json_encryption_rejected(schema, objs):
-    _, _, ser = _new_encryption_serializer(schema, "PII")
+def _check_json_encryption_rejected(schema, objs, metadata=None):
+    _, _, ser = _new_encryption_serializer(schema, "PII", metadata)
     ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
     for obj in objs:
         with pytest.raises(SerializationError) as e:
@@ -1144,6 +1146,123 @@ def test_json_encryption_typeless_container():
 def test_json_encryption_typeless_conjunct():
     schema = _variant_schema({"allOf": [{"minLength": 3}, {"type": "string"}], "confluent:tags": ["PII"]})
     _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
+
+
+# A true schema cannot carry inline tags, so it is tagged by path through metadata tags
+_PROFILE_PII = Metadata(MetadataTags({"$.profile": ["PII"]}), None, None)
+
+
+def test_json_encryption_true_property():
+    schema = _variant_schema(True)
+    profiles = [{"ssn": "123-45-6789"}, "123-45-6789", 42, [1]]
+    _check_json_encryption_rejected(schema, [{"id": "1", "profile": p} for p in profiles], _PROFILE_PII)
+
+
+def test_json_encryption_true_in_nullable():
+    schema = _variant_schema({"anyOf": [{"type": "null"}, True], "confluent:tags": ["PII"]})
+    _check_json_encryption_rejected(schema, [{"id": "1", "profile": {"ssn": "123-45-6789"}}])
+
+
+def test_json_encryption_true_items():
+    schema = _variant_schema({"type": "array", "confluent:tags": ["PII"], "items": True})
+    _check_json_encryption_rejected(schema, [{"id": "1", "profile": [{"ssn": "123-45-6789"}]}])
+
+
+def test_json_encryption_true_conjunct():
+    schema = _variant_schema({"allOf": [True, {"type": "string"}], "confluent:tags": ["PII"]})
+    _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
+
+
+def test_json_encryption_false_property():
+    # The rule passes a false schema over; schema validation, which runs after it, rejects
+    _, _, ser = _new_encryption_serializer(_variant_schema(False), "PII", _PROFILE_PII)
+    ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
+    obj = {"id": "1", "profile": "secret"}
+    with mock.patch.object(Cryptor, 'encrypt', autospec=True, side_effect=Cryptor.encrypt) as encrypt:
+        with pytest.raises(SerializationError, match="False schema does not allow") as e:
+            ser(obj, ser_ctx)
+    assert not isinstance(e.value.__cause__, RuleError)
+    assert encrypt.call_count == 0
+    assert obj == {"id": "1", "profile": "secret"}
+
+
+def _field_rule(kind, rule_type, tags, expr=None, mode=RuleMode.WRITEREAD):
+    return Rule("test-rule", "", kind, mode, rule_type, tags, None, expr, None, None, False)
+
+
+def _check_json_rule_round_trip(schema, rule, objs, expected_objs=None):
+    conf = {'url': _BASE_URL}
+    client = SchemaRegistryClient.new_client(conf)
+    ser_conf = {'auto.register.schemas': False, 'use.latest.version': True}
+    client.register_schema(_SUBJECT, Schema(json.dumps(schema), "JSON", [], None, RuleSet(None, [rule])))
+    ser = JSONSerializer(json.dumps(schema), client, conf=ser_conf)
+    deser = JSONDeserializer(None, schema_registry_client=client)
+    ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
+    for i, obj in enumerate(objs):
+        expected = copy.deepcopy(obj) if expected_objs is None else expected_objs[i]
+        obj_bytes = ser(obj, ser_ctx)
+        assert obj == expected
+        assert deser(obj_bytes, ser_ctx) == expected
+
+
+_PROFILES = [{"name": "bob"}, "bob", 42]
+
+
+def test_json_cel_field_transform_variant():
+    # CEL_FIELD skips an ANY field, so a tagged {} keeps its value
+    schema = _variant_schema({"confluent:tags": ["PII"]})
+    rule = _field_rule(RuleKind.TRANSFORM, "CEL_FIELD", ["PII"], "'changed'")
+    _check_json_rule_round_trip(schema, rule, [{"id": "1", "profile": p} for p in _PROFILES])
+
+
+def test_json_cel_field_condition_variant():
+    # Skipped rather than evaluated: the condition would fail every value it ran on
+    schema = _variant_schema({"confluent:tags": ["PII"]})
+    rule = _field_rule(RuleKind.CONDITION, "CEL_FIELD", ["PII"], "false")
+    _check_json_rule_round_trip(schema, rule, [{"id": "1", "profile": p} for p in _PROFILES])
+
+
+def test_json_cel_field_untagged_transform_variant():
+    schema = _variant_schema({})
+    rule = _field_rule(RuleKind.TRANSFORM, "CEL_FIELD", None, "value + '-suffix'", RuleMode.WRITE)
+    objs = [{"id": "1", "profile": {"name": "bob"}}, {"id": "1", "profile": "bob"}]
+    expected = [{"id": "1-suffix", "profile": {"name": "bob"}}, {"id": "1-suffix", "profile": "bob"}]
+    _check_json_rule_round_trip(schema, rule, objs, expected)
+
+
+def test_json_redact_variant():
+    # REDACT changes only strings and bytes, so a tagged {} keeps its value on write and read
+    FieldRedactionExecutor.register()
+    schema = _variant_schema({"confluent:tags": ["PII"]})
+    rule = _field_rule(RuleKind.TRANSFORM, FieldRedactionExecutor.TYPE, ["PII"])
+    _check_json_rule_round_trip(schema, rule, [{"id": "1", "profile": p} for p in _PROFILES])
+
+
+def test_json_cel_condition_reads_variant():
+    conf = {'url': _BASE_URL}
+    client = SchemaRegistryClient.new_client(conf)
+    ser_conf = {'auto.register.schemas': False, 'use.latest.version': True}
+    schema = _variant_schema({})
+    rule = Rule(
+        "test-cel",
+        "",
+        RuleKind.CONDITION,
+        RuleMode.WRITE,
+        "CEL",
+        None,
+        None,
+        "message.profile.name == 'bob'",
+        None,
+        None,
+        False,
+    )
+    client.register_schema(_SUBJECT, Schema(json.dumps(schema), "JSON", [], None, RuleSet(None, [rule])))
+    ser = JSONSerializer(json.dumps(schema), client, conf=ser_conf)
+    ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
+    ser({"id": "1", "profile": {"name": "bob"}}, ser_ctx)
+    with pytest.raises(SerializationError) as e:
+        ser({"id": "1", "profile": {"name": "alice"}}, ser_ctx)
+    assert isinstance(e.value.__cause__, RuleConditionError)
 
 
 def test_json_jsonata_fully_compatible():
