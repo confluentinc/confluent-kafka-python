@@ -15,6 +15,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
+import logging
 import copy
 import json
 import time
@@ -1909,8 +1910,11 @@ async def test_avro_encryption_map_of_variants():
     await _check_avro_variant_encryption({'type': 'map', 'values': _VARIANT_SCHEMA}, payload, 4)
 
 
-async def test_avro_encryption_variant_with_other_tag():
-    await _check_avro_variant_encryption(_VARIANT_SCHEMA, _variant(), 0, ['PII2'])
+async def test_avro_encryption_variant_with_other_tag(caplog):
+    # The rule has nothing to do with the variant, and says nothing about it
+    with caplog.at_level(logging.WARNING):
+        await _check_avro_variant_encryption(_VARIANT_SCHEMA, _variant(), 0, ['PII2'])
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
 async def test_avro_encryption_variant_untagged_rule():
