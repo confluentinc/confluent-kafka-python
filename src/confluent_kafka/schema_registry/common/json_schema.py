@@ -588,7 +588,8 @@ def get_type(schema: JsonSchema) -> FieldType:
 
     props = schema.get("properties")
     if props is not None:
-        return FieldType.RECORD
+        # An empty properties declares nothing to walk, as with a typed object
+        return FieldType.RECORD if props else FieldType.MAP
 
     return FieldType.NULL
 
