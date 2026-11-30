@@ -198,6 +198,9 @@ def transform(
                     # caller's Variant stays in place unless a rule changed it.
                     walked = transform(ctx, schema, _variant_to_avro(message, schema), field_transform)
                     return message if walked == _variant_to_avro(message, schema) else walked
+                if isinstance(message, Variant):
+                    # Nothing in it for a rule whose tags do not name the field
+                    return message
             if not isinstance(message, dict):
                 log.warning("Incompatible message type for record schema")
                 return message

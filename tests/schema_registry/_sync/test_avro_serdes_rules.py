@@ -17,6 +17,7 @@
 #
 import copy
 import json
+import logging
 import time
 from datetime import datetime, timedelta
 from unittest import mock
@@ -1909,8 +1910,11 @@ def test_avro_encryption_map_of_variants():
     _check_avro_variant_encryption({'type': 'map', 'values': _VARIANT_SCHEMA}, payload, 4)
 
 
-def test_avro_encryption_variant_with_other_tag():
-    _check_avro_variant_encryption(_VARIANT_SCHEMA, _variant(), 0, ['PII2'])
+def test_avro_encryption_variant_with_other_tag(caplog):
+    # The rule has nothing to do with the variant, and says nothing about it
+    with caplog.at_level(logging.WARNING):
+        _check_avro_variant_encryption(_VARIANT_SCHEMA, _variant(), 0, ['PII2'])
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
 def test_avro_encryption_variant_untagged_rule():
