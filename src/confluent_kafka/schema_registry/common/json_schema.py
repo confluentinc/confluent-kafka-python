@@ -180,11 +180,11 @@ def transform(
     one_of = schema.get("oneOf")
     if all_of is not None or any_of is not None or one_of is not None:
         if all_of is not None:
-            # An untyped conjunct gives no type, so it is skipped when another conjunct gives a
-            # concrete type; otherwise it is walked, and the field is treated as a variant.
+            # A conjunct that declares nothing to walk adds nothing the walk can use, so it is
+            # skipped when another conjunct is concrete; otherwise it is walked.
             typed = any(_is_concrete(_resolve_references(s, ref_resolver)) for s in all_of)
             for subschema in all_of:
-                if typed and _is_untyped_schema(_resolve_references(subschema, ref_resolver)):
+                if typed and not _is_concrete(_resolve_references(subschema, ref_resolver)):
                     continue
                 message = transform(ctx, subschema, ref_registry, ref_resolver, path, message, field_transform)
         elif one_of is not None:
@@ -207,16 +207,13 @@ def transform(
                     _transform_field(
                         ctx, path, prop_name, message, prop_schema, ref_registry, ref_resolver, field_transform
                     )
-        items = schema.get("items")
-        if items is not None and isinstance(message, list):
-            message = [
-                transform(ctx, items, ref_registry, ref_resolver, path, item, field_transform) for item in message
-            ]
+        if ("items" in schema or "prefixItems" in schema) and isinstance(message, list):
+            message = _transform_items(ctx, schema, ref_registry, ref_resolver, path, message, field_transform)
         return message
-    items = schema.get("items")
-    if items is not None:
-        if isinstance(message, list):
-            return [transform(ctx, items, ref_registry, ref_resolver, path, item, field_transform) for item in message]
+    if isinstance(message, list) and (
+        "items" in schema or "prefixItems" in schema or get_type(schema) == FieldType.ARRAY
+    ):
+        return _transform_items(ctx, schema, ref_registry, ref_resolver, path, message, field_transform)
     ref = schema.get("$ref")
     if ref is not None:
         ref_schema = ref_resolver.lookup(ref)
@@ -236,8 +233,12 @@ def transform(
                         ctx, path, prop_name, message, prop_schema, ref_registry, ref_resolver, field_transform
                     )
         return message
-    # An untyped schema lands here too, as FieldType.ANY, so an executor can reject it.
+    if schema_type == FieldType.MAP and isinstance(message, dict) and not message:
+        return message
+    # An untyped schema lands here too, as FieldType.ANY, and an object with no property
+    # declared to walk, as FieldType.MAP, whole, so an executor can reject either.
     if schema_type in (
+        FieldType.MAP,
         FieldType.ENUM,
         FieldType.STRING,
         FieldType.INT,
@@ -250,6 +251,38 @@ def transform(
             if not rule_tags or not _disjoint(set(rule_tags), field_ctx.tags):
                 return field_transform(ctx, field_ctx, message)
     return message
+
+
+def _transform_items(
+    ctx: RuleContext,
+    schema: dict,
+    ref_registry: Registry,
+    ref_resolver: Resolver,
+    path: str,
+    message: list,
+    field_transform: FieldTransform,
+) -> list:
+    return [
+        transform(ctx, _item_schema(schema, i), ref_registry, ref_resolver, path, item, field_transform)
+        for i, item in enumerate(message)
+    ]
+
+
+def _item_schema(schema: dict, index: int) -> JsonSchema:
+    """The schema of an array's element: its tuple schema, else the one for elements past the
+    tuple. An element with neither is unconstrained, as under items: {}."""
+    prefix_items = schema.get("prefixItems")
+    items = schema.get("items")
+    if isinstance(prefix_items, list):
+        if index < len(prefix_items):
+            return prefix_items[index]
+        return items if items is not None else True
+    if isinstance(items, list):
+        if index < len(items):
+            return items[index]
+        additional_items = schema.get("additionalItems")
+        return additional_items if additional_items is not None else True
+    return items if items is not None else True
 
 
 def _transform_field(
@@ -562,7 +595,9 @@ def get_type(schema: JsonSchema) -> FieldType:
 
 # Keywords the transform walk follows or picks a type from. A schema with none of them is untyped
 # (FieldType.ANY), whatever value constraints (minLength, minItems, ...) it carries.
-_TYPING_KEYWORDS = frozenset("type enum const properties items allOf anyOf oneOf $ref not if then else".split())
+_TYPING_KEYWORDS = frozenset(
+    "type enum const properties items prefixItems allOf anyOf oneOf $ref not if then else".split()
+)
 
 # Keywords the transform walk passes over rather than transforming a value against.
 _PASSED_OVER_KEYWORDS = frozenset({"not", "if", "then", "else"})
@@ -574,10 +609,17 @@ def _is_untyped_schema(schema: Any) -> bool:
 
 def _is_concrete(schema: Any) -> bool:
     """Whether the transform walk transforms a value against this schema, rather than passing
-    over it as it does a not, conditional, false, untyped or unresolved reference schema."""
+    over it as it does a not, conditional, false, untyped or unresolved reference schema, or
+    having nothing in it to walk, as an array schema with no items or an object schema with
+    no properties."""
     if not isinstance(schema, dict) or "$ref" in schema:
         return False
-    return bool(schema.keys() & (_TYPING_KEYWORDS - _PASSED_OVER_KEYWORDS))
+    if not schema.keys() & (_TYPING_KEYWORDS - _PASSED_OVER_KEYWORDS):
+        return False
+    schema_type = get_type(schema)
+    if schema_type == FieldType.ARRAY:
+        return bool(schema.keys() & {"items", "prefixItems", "additionalItems"})
+    return schema_type != FieldType.MAP
 
 
 def _resolve_references(schema: Any, ref_resolver: Resolver) -> Any:

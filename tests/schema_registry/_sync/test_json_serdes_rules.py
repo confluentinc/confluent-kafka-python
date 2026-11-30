@@ -1027,14 +1027,14 @@ def _new_encryption_serializer(schema, tag, metadata=None):
     return executor, client, ser
 
 
-def _check_json_encryption_rejected(schema, objs, metadata=None, tag="PII"):
+def _check_json_encryption_rejected(schema, objs, metadata=None, tag="PII", type_name="ANY"):
     _, _, ser = _new_encryption_serializer(schema, tag, metadata)
     ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
     for obj in objs:
         with pytest.raises(SerializationError) as e:
             ser(obj, ser_ctx)
         assert isinstance(e.value.__cause__, RuleError)
-        assert "ANY" in str(e.value.__cause__)
+        assert type_name in str(e.value.__cause__)
         assert "not supported for encryption" in str(e.value.__cause__)
 
 
@@ -1153,6 +1153,71 @@ def test_json_encryption_typeless_conjunct():
     _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
 
 
+def test_json_encryption_array_without_items():
+    # No items schema is the same as items: {}
+    schema = _variant_schema({"type": "array", "confluent:tags": ["PII"]})
+    _check_json_encryption_rejected(schema, [{"id": "1", "profile": ["secret"]}])
+    _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": []}, 0)
+
+
+def test_json_encryption_tuple_array():
+    # An element has its own schema; one past the tuple has none
+    schema = {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        **_variant_schema({"type": "array", "items": [{"type": "string"}], "confluent:tags": ["PII"]}),
+    }
+    _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": ["secret"]}, 1)
+    _check_json_encryption_rejected(schema, [{"id": "1", "profile": ["secret", 42]}])
+
+
+def test_json_encryption_prefix_items_array():
+    schema = _variant_schema({"type": "array", "prefixItems": [{"type": "string"}], "confluent:tags": ["PII"]})
+    _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": ["secret"]}, 1)
+    _check_json_encryption_rejected(schema, [{"id": "1", "profile": ["secret", 42]}])
+
+
+def test_json_encryption_object_without_properties():
+    # No property is declared to walk, so the object is rejected whole
+    schema = _variant_schema({"type": "object", "confluent:tags": ["PII"]})
+    _check_json_encryption_rejected(schema, [{"id": "1", "profile": {"ssn": "secret"}}], type_name="MAP")
+    _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": {}}, 0)
+
+
+def test_json_encryption_map_of_strings():
+    schema = _variant_schema({"type": "object", "additionalProperties": {"type": "string"}, "confluent:tags": ["PII"]})
+    _check_json_encryption_rejected(schema, [{"id": "1", "profile": {"k": "secret"}}], type_name="MAP")
+
+
+def test_json_encryption_constraint_only_array_conjunct():
+    # A conjunct with only a constraint is skipped when another declares the items
+    schema = _variant_schema(
+        {"allOf": [{"type": "array", "items": {"type": "string"}}, {"minItems": 1}], "confluent:tags": ["PII"]}
+    )
+    _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": ["secret"]}, 1)
+
+
+def test_json_encryption_constraint_only_object_conjunct():
+    # A conjunct with only a constraint is skipped when another declares the properties; an
+    # object's tag does not reach its properties here, so street carries the tag itself
+    schema = {
+        "type": "object",
+        "definitions": {
+            "Address": {
+                "type": "object",
+                "properties": {"street": {"type": "string", "confluent:tags": ["PII"]}},
+            }
+        },
+        "properties": {
+            "id": {"type": "string"},
+            "profile": {
+                "allOf": [{"$ref": "#/definitions/Address"}, {"required": ["street"]}],
+                "confluent:tags": ["PII"],
+            },
+        },
+    }
+    _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": {"street": "secret"}}, 1)
+
+
 # A true schema cannot carry inline tags, so it is tagged by path through metadata tags
 _PROFILE_PII = Metadata(MetadataTags({"$.profile": ["PII"]}), None, None)
 
@@ -1233,6 +1298,14 @@ def test_json_cel_field_untagged_transform_variant():
     objs = [{"id": "1", "profile": {"name": "bob"}}, {"id": "1", "profile": "bob"}]
     expected = [{"id": "1-suffix", "profile": {"name": "bob"}}, {"id": "1-suffix", "profile": "bob"}]
     _check_json_rule_round_trip(schema, rule, objs, expected)
+
+
+def test_json_cel_field_untagged_transform_free_form_object():
+    # CEL_FIELD skips an object handed over whole, as it does any non-primitive value
+    schema = _variant_schema({"type": "object"})
+    rule = _field_rule(RuleKind.TRANSFORM, "CEL_FIELD", None, "value + '-suffix'", RuleMode.WRITE)
+    objs = [{"id": "1", "profile": {"name": "bob"}}]
+    _check_json_rule_round_trip(schema, rule, objs, [{"id": "1-suffix", "profile": {"name": "bob"}}])
 
 
 def test_json_redact_variant():
