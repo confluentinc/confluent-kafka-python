@@ -503,6 +503,7 @@ class Variant:
 
     def get_decimal(self) -> decimal.Decimal:
         _, type_info = self._primitive_info()
+        _check_index(self.pos + 1, len(self.value))
         scale = self.value[self.pos + 1]
         if type_info == DECIMAL4:
             unscaled = _read_long(self.value, self.pos + 2, 4, signed=True)
