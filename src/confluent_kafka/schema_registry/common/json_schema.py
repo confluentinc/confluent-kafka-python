@@ -180,7 +180,7 @@ def transform(
     one_of = schema.get("oneOf")
     if all_of is not None or any_of is not None or one_of is not None:
         # The node's own items or properties, walked below, count as concrete too
-        own = _declares_own_walk(schema)
+        own = _declares_own_walk(schema, message)
         if all_of is not None:
             # A conjunct that declares nothing to walk adds nothing the walk can use, so it is
             # skipped when another conjunct is concrete; otherwise it is walked.
@@ -281,10 +281,12 @@ def _skips_branch(
     return False
 
 
-def _declares_own_walk(schema: dict) -> bool:
-    # A single items schema or declared properties, which the walk visits beside the combinators
-    single_items = isinstance(schema.get("items"), (dict, bool)) and "prefixItems" not in schema
-    return single_items or bool(schema.get("properties"))
+def _declares_own_walk(schema: dict, value: Any) -> bool:
+    # A single items schema for an array, or declared properties for an object, which the walk
+    # visits beside the combinators; for another value they walk nothing
+    if isinstance(value, list):
+        return isinstance(schema.get("items"), (dict, bool)) and "prefixItems" not in schema
+    return isinstance(value, dict) and bool(schema.get("properties"))
 
 
 def _transform_items(

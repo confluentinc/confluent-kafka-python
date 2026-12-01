@@ -1369,6 +1369,20 @@ async def test_json_encryption_untagged_rule_constraint_beside_own_properties():
     await _check_json_encryption_round_trip(schema, None, {"id": "1", "profile": {"pin": "secret"}}, 2)
 
 
+async def test_json_encryption_constraint_beside_own_properties_string():
+    # Own properties count only for an object, so for a string the constraint types it
+    schema = _variant_schema(
+        {"allOf": [{"minLength": 1}], "properties": {"x": {"type": "string"}}, "confluent:tags": ["PII"]}
+    )
+    await _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
+
+
+async def test_json_encryption_constraint_branch_beside_own_items_string():
+    # Own items count only for an array
+    schema = _variant_schema({"anyOf": [{"minLength": 1}], "items": {"type": "string"}, "confluent:tags": ["PII"]})
+    await _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
+
+
 async def test_json_encryption_empty_conjunct_beside_own_items():
     # A direct {} conjunct is skipped only beside another concrete conjunct
     schema = _variant_schema({"type": "array", "items": {"type": "string"}, "allOf": [{}], "confluent:tags": ["PII"]})
