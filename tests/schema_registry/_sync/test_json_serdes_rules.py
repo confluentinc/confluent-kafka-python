@@ -1182,6 +1182,53 @@ def test_json_encryption_typeless_conjunct():
     _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
 
 
+def test_json_encryption_not_only():
+    # A not alone gives no type, so the field is untyped for every value
+    schema = _variant_schema({"not": {"type": "null"}, "confluent:tags": ["PII"]})
+    profiles = ["secret", 42, {"ssn": "secret"}]
+    _check_json_encryption_rejected(schema, [{"id": "1", "profile": p} for p in profiles])
+
+
+def test_json_encryption_if_only():
+    schema = _variant_schema({"if": {"type": "string"}, "then": {"minLength": 1}, "confluent:tags": ["PII"]})
+    _check_json_encryption_rejected(schema, [{"id": "1", "profile": p} for p in ["secret", 42]])
+
+
+def test_json_encryption_typeless_properties_non_object():
+    # Typeless, its properties say nothing about a string, so the string is untyped
+    schema = _variant_schema({"properties": {"name": {"type": "string"}}, "confluent:tags": ["PII"]})
+    _check_json_encryption_rejected(schema, [{"id": "1", "profile": "secret"}])
+
+
+def test_json_encryption_not_beside_type():
+    schema = _variant_schema({"type": "string", "not": {"const": "x"}, "confluent:tags": ["PII"]})
+    _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
+
+
+def test_json_encryption_if_beside_type():
+    schema = _variant_schema(
+        {"type": "string", "if": {"minLength": 1}, "then": {"maxLength": 100}, "confluent:tags": ["PII"]}
+    )
+    _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
+
+
+def test_json_encryption_not_conjunct():
+    # A not conjunct stays skipped when another conjunct is concrete
+    schema = _variant_schema({"allOf": [{"type": "string"}, {"not": {"const": "x"}}], "confluent:tags": ["PII"]})
+    _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
+
+
+def test_json_encryption_not_branch_invalid():
+    schema = _variant_schema({"anyOf": [{"type": "string"}, {"not": {"type": "string"}}], "confluent:tags": ["PII"]})
+    _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
+
+
+def test_json_encryption_not_branch_valid():
+    # A valid branch untyped for the value is skipped when another valid branch is concrete
+    schema = _variant_schema({"anyOf": [{"type": "string"}, {"not": {"const": "x"}}], "confluent:tags": ["PII"]})
+    _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
+
+
 def test_json_encryption_array_without_items():
     # No items schema is the same as items: {}
     schema = _variant_schema({"type": "array", "confluent:tags": ["PII"]})
