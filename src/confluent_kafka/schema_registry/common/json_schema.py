@@ -170,7 +170,7 @@ def transform(
 
     field_ctx = ctx.current_field()
     if field_ctx is not None:
-        field_ctx.field_type = get_type(schema)
+        field_ctx.field_type = _value_type(schema, message)
     if isinstance(schema.get("type"), list) and len(schema["type"]) > 0:
         subschema = _validate_subtypes(schema, message, ref_registry, ref_resolver)
         if subschema is not None:
@@ -220,7 +220,7 @@ def transform(
         # As above: the resolver from the lookup carries the referenced resource's base URI.
         return transform(ctx, ref_schema.contents, ref_registry, ref_schema.resolver, path, message, field_transform)
 
-    schema_type = get_type(schema)
+    schema_type = _value_type(schema, message)
     if schema_type == FieldType.RECORD:
         props = schema.get("properties")
         if not isinstance(message, dict):
@@ -297,8 +297,8 @@ def _transform_field(
 ):
     full_name = path + "." + prop_name
     try:
-        ctx.enter_field(message, full_name, prop_name, get_type(prop_schema), get_inline_tags(prop_schema))
         value = message.get(prop_name)
+        ctx.enter_field(message, full_name, prop_name, _value_type(prop_schema, value), get_inline_tags(prop_schema))
         if value is not None:
             new_value = transform(ctx, prop_schema, ref_registry, ref_resolver, full_name, value, field_transform)
             if ctx.rule.kind == RuleKind.CONDITION:
@@ -602,6 +602,18 @@ _TYPING_KEYWORDS = frozenset(
 
 # Keywords the transform walk passes over rather than transforming a value against.
 _PASSED_OVER_KEYWORDS = frozenset({"not", "if", "then", "else"})
+
+
+# An untyped schema with one of these is a string schema for a string value, as in Java
+_STRING_KEYWORDS = frozenset({"minLength", "maxLength", "pattern", "format"})
+
+
+def _value_type(schema: JsonSchema, value: Any) -> FieldType:
+    schema_type = get_type(schema)
+    if schema_type == FieldType.ANY and isinstance(value, str) and isinstance(schema, dict):
+        if schema.keys() & _STRING_KEYWORDS:
+            return FieldType.STRING
+    return schema_type
 
 
 def _is_untyped_schema(schema: Any) -> bool:

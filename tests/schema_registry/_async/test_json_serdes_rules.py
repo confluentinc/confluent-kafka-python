@@ -1052,6 +1052,7 @@ async def _check_json_encryption_round_trip(schema, tag, obj, expected_encryptio
     executor.executor.client = dek_client
     obj2 = await deser(obj_bytes, ser_ctx)
     assert obj2 == expected
+    return obj_bytes
 
 
 async def test_json_encryption_variant():
@@ -1136,14 +1137,44 @@ async def test_json_encryption_empty_conjunct_by_reference():
 
 
 async def test_json_encryption_typeless_string_constraint():
-    # Value constraints alone give no type, so the field is untyped and rejected
+    # A string keyword makes a string value a string; any other value is untyped and rejected
     schema = _variant_schema({"minLength": 3, "confluent:tags": ["PII"]})
-    await _check_json_encryption_rejected(schema, [{"id": "1", "profile": "secret"}])
+    obj_bytes = await _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
+    assert b"secret" not in obj_bytes
+    profiles = [{"ssn": "secret"}, 42, ["secret"]]
+    await _check_json_encryption_rejected(schema, [{"id": "1", "profile": p} for p in profiles])
+
+
+async def test_json_encryption_typeless_format():
+    schema = _variant_schema({"format": "email", "confluent:tags": ["PII"]})
+    await _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret@x.io"}, 1)
+    await _check_json_encryption_rejected(schema, [{"id": "1", "profile": 42}])
+
+
+async def test_json_encryption_typeless_pattern():
+    # Validation runs after the rule, so the ciphertext must match the pattern too
+    schema = _variant_schema({"pattern": "^.+$", "confluent:tags": ["PII"]})
+    await _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
+
+
+async def test_json_encryption_typeless_max_length():
+    # Long enough for the ciphertext, which validation, after the rule, also checks
+    schema = _variant_schema({"maxLength": 100, "confluent:tags": ["PII"]})
+    await _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
+
+
+async def test_json_encryption_typeless_mixed_constraints():
+    schema = _variant_schema({"minLength": 3, "minimum": 1, "confluent:tags": ["PII"]})
+    await _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
+    await _check_json_encryption_rejected(schema, [{"id": "1", "profile": 42}])
 
 
 async def test_json_encryption_typeless_array_constraint():
+    # No string keyword, so even a string value is untyped
     schema = _variant_schema({"minItems": 1, "confluent:tags": ["PII"]})
-    await _check_json_encryption_rejected(schema, [{"id": "1", "profile": ["secret"]}])
+    await _check_json_encryption_rejected(
+        schema, [{"id": "1", "profile": ["secret"]}, {"id": "1", "profile": "secret"}]
+    )
 
 
 async def test_json_encryption_typeless_container():
@@ -1317,6 +1348,15 @@ async def test_json_cel_field_untagged_transform_free_form_object():
     rule = _field_rule(RuleKind.TRANSFORM, "CEL_FIELD", None, "value + '-suffix'", RuleMode.WRITE)
     objs = [{"id": "1", "profile": {"name": "bob"}}]
     await _check_json_rule_round_trip(schema, rule, objs, [{"id": "1-suffix", "profile": {"name": "bob"}}])
+
+
+async def test_json_cel_field_transform_typeless_string():
+    # A string under a string keyword is a string to CEL_FIELD; an object stays skipped
+    schema = _variant_schema({"minLength": 3, "confluent:tags": ["PII"]})
+    rule = _field_rule(RuleKind.TRANSFORM, "CEL_FIELD", ["PII"], "value + '-x'", RuleMode.WRITE)
+    objs = [{"id": "1", "profile": "bob"}, {"id": "1", "profile": {"name": "bob"}}]
+    expected = [{"id": "1", "profile": "bob-x"}, {"id": "1", "profile": {"name": "bob"}}]
+    await _check_json_rule_round_trip(schema, rule, objs, expected)
 
 
 async def test_json_redact_variant():
