@@ -285,6 +285,7 @@ def _init_pool(pool: DescriptorPool):
 # behaviour that matches, and a variant is reached with a message-level CEL rule instead.
 DECIMAL_TYPE_NAME = "confluent.type.Decimal"
 TIMESTAMP_TYPE_NAME = "google.protobuf.Timestamp"
+VARIANT_TYPE_NAME = "confluent.type.Variant"
 
 
 def is_cel_leaf_message(desc: Optional[Descriptor]) -> bool:
@@ -403,7 +404,13 @@ def transform(ctx: RuleContext, descriptor: Descriptor, message: Any, field_tran
         return [transform(ctx, descriptor, item, field_transform) for item in message]
     if isinstance(message, dict):
         return {key: transform(ctx, descriptor, value, field_transform) for key, value in message.items()}
-    if isinstance(message, Message) and not is_cel_leaf_message(message.DESCRIPTOR):
+    if (
+        isinstance(message, Message)
+        and not is_cel_leaf_message(message.DESCRIPTOR)
+        # A variant field is handed as one value to a rule naming its tags; a rule with no
+        # tags walks into it, as Java does
+        and not (message.DESCRIPTOR.full_name == VARIANT_TYPE_NAME and _rule_names_field_tags(ctx))
+    ):
         # Driven by the runtime message's fields, each matched by name to the
         # schema-side descriptor, which is the one carrying the inline tags. The two
         # can differ under use.latest.version, and only the runtime field can be read
@@ -423,6 +430,14 @@ def transform(ctx: RuleContext, descriptor: Descriptor, message: Any, field_tran
         if not rule_tags or not _disjoint(set(rule_tags), field_ctx.tags):
             return field_transform(ctx, field_ctx, message)
     return message
+
+
+def _rule_names_field_tags(ctx: RuleContext) -> bool:
+    field_ctx = ctx.current_field()
+    rule_tags = ctx.rule.tags
+    if field_ctx is None or not rule_tags:
+        return False
+    return not _disjoint(set(rule_tags), field_ctx.tags)
 
 
 def _transform_field(
