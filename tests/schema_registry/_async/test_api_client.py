@@ -289,6 +289,16 @@ async def test_get_latest_with_metadata_cache_format(mock_schema_registry):
     assert count_after - count_before == 2
 
 
+async def test_get_latest_with_metadata_query_not_double_encoded(mock_schema_registry):
+    sr = AsyncSchemaRegistryClient({'url': TEST_URL})
+
+    await sr.get_latest_with_metadata('test-meta', {'owner email': 'team@example.com'})
+
+    params = mock_schema_registry.calls.last.request.url.params
+    assert params.get_list('key') == ['owner email']
+    assert params.get_list('value') == ['team@example.com']
+
+
 async def test_lookup_schema_cache_format(mock_schema_registry):
     conf = {'url': TEST_URL}
     sr = AsyncSchemaRegistryClient(conf)
