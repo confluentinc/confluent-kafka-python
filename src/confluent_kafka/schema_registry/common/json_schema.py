@@ -607,8 +607,13 @@ def get_type(schema: JsonSchema) -> FieldType:
 
 
 # Keywords the transform walk follows or picks a type from. A schema with none of them is untyped
-# (FieldType.ANY), whatever value constraints (minLength, minItems, not, if, ...) it carries.
-_TYPING_KEYWORDS = frozenset("type enum const properties items prefixItems allOf anyOf oneOf $ref".split())
+# (FieldType.ANY), whatever value constraints (minLength, minItems, ...) it carries.
+_TYPING_KEYWORDS = frozenset(
+    "type enum const properties items prefixItems allOf anyOf oneOf $ref not if then else".split()
+)
+
+# Keywords the transform walk passes over rather than transforming a value against.
+_PASSED_OVER_KEYWORDS = frozenset({"not", "if", "then", "else"})
 
 
 # An untyped schema with one of these is a string schema for a string value, as in Java
@@ -651,7 +656,7 @@ def _is_concrete(schema: Any) -> bool:
     schema with no properties."""
     if not isinstance(schema, dict) or "$ref" in schema:
         return False
-    if not schema.keys() & _TYPING_KEYWORDS:
+    if not schema.keys() & (_TYPING_KEYWORDS - _PASSED_OVER_KEYWORDS):
         return False
     schema_type = get_type(schema)
     if schema_type == FieldType.ARRAY:
