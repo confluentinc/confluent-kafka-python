@@ -276,27 +276,24 @@ def _transform_items(
     message: list,
     field_transform: FieldTransform,
 ) -> list:
-    return [
-        transform(ctx, _item_schema(schema, i), ref_registry, ref_resolver, path, item, field_transform)
-        for i, item in enumerate(message)
-    ]
-
-
-def _item_schema(schema: dict, index: int) -> JsonSchema:
-    """The schema of an array's element: its tuple schema, else the one for elements past the
-    tuple. An element with neither is unconstrained, as under items: {}."""
-    prefix_items = schema.get("prefixItems")
+    if _is_tuple(schema):
+        # As in Java, a tuple is not walked: a rule gets a non-empty one whole, as ARRAY
+        field_ctx = ctx.current_field()
+        if not message or field_ctx is None:
+            return message
+        field_ctx.field_type = FieldType.ARRAY
+        rule_tags = ctx.rule.tags
+        if not rule_tags or not _disjoint(set(rule_tags), field_ctx.tags):
+            return field_transform(ctx, field_ctx, message)
+        return message
+    # An element with no items schema is unconstrained, as under items: {}
     items = schema.get("items")
-    if isinstance(prefix_items, list):
-        if index < len(prefix_items):
-            return prefix_items[index]
-        return items if items is not None else True
-    if isinstance(items, list):
-        if index < len(items):
-            return items[index]
-        additional_items = schema.get("additionalItems")
-        return additional_items if additional_items is not None else True
-    return items if items is not None else True
+    item_schema = items if items is not None else True
+    return [transform(ctx, item_schema, ref_registry, ref_resolver, path, item, field_transform) for item in message]
+
+
+def _is_tuple(schema: dict) -> bool:
+    return isinstance(schema.get("items"), list) or "prefixItems" in schema
 
 
 def _transform_field(
@@ -635,15 +632,16 @@ def _is_untyped_schema(schema: Any) -> bool:
 def _is_concrete(schema: Any) -> bool:
     """Whether the transform walk transforms a value against this schema, rather than passing
     over it as it does a not, conditional, false, untyped or unresolved reference schema, or
-    having nothing in it to walk, as an array schema with no items or an object schema with
-    no properties."""
+    having nothing in it to walk, as a tuple or an array schema with no items, or an object
+    schema with no properties."""
     if not isinstance(schema, dict) or "$ref" in schema:
         return False
     if not schema.keys() & _TYPING_KEYWORDS:
         return False
     schema_type = get_type(schema)
     if schema_type == FieldType.ARRAY:
-        return bool(schema.keys() & {"items", "prefixItems", "additionalItems"})
+        # A tuple, or an array with no items schema, declares nothing to walk
+        return "items" in schema and not _is_tuple(schema)
     return schema_type != FieldType.MAP
 
 
