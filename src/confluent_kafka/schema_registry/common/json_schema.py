@@ -257,8 +257,9 @@ def transform(
 def _skips_branch(
     resolved: JsonSchema, branches: List[JsonSchema], value: Any, registry: Registry, resolver: Resolver
 ) -> bool:
-    # As in Java, a valid branch untyped for the value is skipped when another valid branch is concrete
-    if _value_type(resolved, value) != FieldType.ANY:
+    # As in Java, a valid branch with nothing to walk is skipped when another valid branch is
+    # concrete; an explicit empty schema is not, so a variant beside a type is still rejected
+    if _is_concrete(resolved) or _is_empty_schema(resolved):
         return False
     for branch in branches:
         other = _match_subschema(branch, value, registry, resolver)
@@ -623,6 +624,20 @@ def _value_type(schema: JsonSchema, value: Any) -> FieldType:
         if schema.keys() & _STRING_KEYWORDS:
             return FieldType.STRING
     return schema_type
+
+
+# Keywords that constrain a value; a schema with none of them is empty and accepts anything
+_VALIDATION_KEYWORDS = frozenset("""
+    type enum const properties patternProperties additionalProperties required propertyNames
+    minProperties maxProperties dependencies dependentRequired dependentSchemas unevaluatedProperties
+    items prefixItems additionalItems contains minContains maxContains minItems maxItems uniqueItems
+    unevaluatedItems minLength maxLength pattern format minimum maximum exclusiveMinimum
+    exclusiveMaximum multipleOf allOf anyOf oneOf not if then else $ref $dynamicRef $recursiveRef
+    """.split())
+
+
+def _is_empty_schema(schema: Any) -> bool:
+    return schema is True or (isinstance(schema, dict) and not (schema.keys() & _VALIDATION_KEYWORDS))
 
 
 def _is_untyped_schema(schema: Any) -> bool:
