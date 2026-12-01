@@ -1237,19 +1237,26 @@ def test_json_encryption_array_without_items():
 
 
 def test_json_encryption_tuple_array():
-    # An element has its own schema; one past the tuple has none
+    # As in Java, a tuple is not walked: a tagged one is rejected whole, an empty one passes
     schema = {
         "$schema": "http://json-schema.org/draft-07/schema#",
         **_variant_schema({"type": "array", "items": [{"type": "string"}], "confluent:tags": ["PII"]}),
     }
-    _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": ["secret"]}, 1)
-    _check_json_encryption_rejected(schema, [{"id": "1", "profile": ["secret", 42]}])
+    _check_json_encryption_rejected(schema, [{"id": "1", "profile": ["secret"]}], type_name="ARRAY")
+    _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": []}, 0)
 
 
 def test_json_encryption_prefix_items_array():
     schema = _variant_schema({"type": "array", "prefixItems": [{"type": "string"}], "confluent:tags": ["PII"]})
-    _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": ["secret"]}, 1)
-    _check_json_encryption_rejected(schema, [{"id": "1", "profile": ["secret", 42]}])
+    _check_json_encryption_rejected(schema, [{"id": "1", "profile": ["secret"]}], type_name="ARRAY")
+
+
+def test_json_encryption_untagged_tuple():
+    # An untagged tuple is returned exactly as given
+    tuple_schema = {"type": "array", "items": [{"type": "array", "items": {"type": "string"}}, {}, {"type": "object"}]}
+    schema = {"$schema": "http://json-schema.org/draft-07/schema#", **_variant_schema(tuple_schema)}
+    obj = {"id": "1", "profile": [["a", "b"], None, {"k": 1}]}
+    _check_json_encryption_round_trip(schema, "PII", obj, 0)
 
 
 def test_json_encryption_object_without_properties():
