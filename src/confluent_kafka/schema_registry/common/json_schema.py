@@ -323,7 +323,7 @@ def _transform_field(
     path: str,
     prop_name: str,
     message: dict,
-    prop_schema: dict,
+    prop_schema: JsonSchema,
     ref_registry: Registry,
     ref_resolver: Resolver,
     field_transform: FieldTransform,
@@ -653,7 +653,8 @@ _STRING_KEYWORDS = frozenset({"minLength", "maxLength", "pattern", "format"})
 
 def _value_type(schema: JsonSchema, value: Any) -> FieldType:
     schema_type = get_type(schema)
-    if schema_type == FieldType.RECORD and value is not None and not isinstance(value, dict) and "type" not in schema:
+    typeless = isinstance(schema, dict) and "type" not in schema
+    if schema_type == FieldType.RECORD and value is not None and not isinstance(value, dict) and typeless:
         # Typeless, its properties say nothing about a value that is not an object
         schema_type = FieldType.ANY
     if schema_type == FieldType.ANY and isinstance(value, str) and isinstance(schema, dict):
@@ -754,7 +755,7 @@ def _disjoint(tags1: Set[str], tags2: Set[str]) -> bool:
     return True
 
 
-def get_inline_tags(schema: dict) -> Set[str]:
+def get_inline_tags(schema: JsonSchema) -> Set[str]:
     if not isinstance(schema, dict):
         return set()
     tags = schema.get("confluent:tags")
