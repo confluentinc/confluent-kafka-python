@@ -1217,6 +1217,59 @@ def test_json_encryption_not_branch_valid():
     _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
 
 
+def test_json_encryption_nested_not_only_conjunct():
+    # A combined conjunct is concrete only if one of its parts is, so the nested allOf is skipped
+    schema = _variant_schema(
+        {
+            "allOf": [{"type": "string"}, {"allOf": [{"not": {"const": "x"}}, {"minItems": 1}]}],
+            "confluent:tags": ["PII"],
+        }
+    )
+    _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
+
+
+def test_json_encryption_self_referencing_conjunct():
+    # The concreteness check stops on a schema that refers back to itself. The validator
+    # recurses without end on it, so validation is off here.
+    executor = FieldEncryptionExecutor.register_with_clock(FakeClock())
+    conf = {'url': _BASE_URL}
+    client = SchemaRegistryClient.new_client(conf)
+    ser_conf = {'auto.register.schemas': False, 'use.latest.version': True, 'validate': False}
+    rule_conf = {'secret': 'mysecret'}
+    schema = {
+        "type": "object",
+        "definitions": {"r": {"allOf": [{"$ref": "#/definitions/r"}]}},
+        "properties": {
+            "id": {"type": "string"},
+            "profile": {"allOf": [{"type": "string"}, {"$ref": "#/definitions/r"}], "confluent:tags": ["PII"]},
+        },
+    }
+    rule = Rule(
+        "test-encrypt",
+        "",
+        RuleKind.TRANSFORM,
+        RuleMode.WRITEREAD,
+        "ENCRYPT",
+        ["PII"],
+        RuleParams({"encrypt.kek.name": "kek1", "encrypt.kms.type": "local-kms", "encrypt.kms.key.id": "mykey"}),
+        None,
+        None,
+        "ERROR,NONE",
+        False,
+    )
+    client.register_schema(_SUBJECT, Schema(json.dumps(schema), "JSON", [], None, RuleSet(None, [rule])))
+    ser = JSONSerializer(json.dumps(schema), client, conf=ser_conf, rule_conf=rule_conf)
+    dek_client = executor.executor.client
+    ser_ctx = SerializationContext(_TOPIC, MessageField.VALUE)
+    with mock.patch.object(Cryptor, 'encrypt', autospec=True, side_effect=Cryptor.encrypt) as encrypt:
+        obj_bytes = ser({"id": "1", "profile": "secret"}, ser_ctx)
+    assert encrypt.call_count == 1
+
+    deser = JSONDeserializer(None, schema_registry_client=client, conf={'validate': False}, rule_conf=rule_conf)
+    executor.executor.client = dek_client
+    assert deser(obj_bytes, ser_ctx) == {"id": "1", "profile": "secret"}
+
+
 def test_json_encryption_any_of_array_without_items():
     # A valid branch with nothing to walk is skipped when another valid branch is concrete
     schema = _variant_schema(
