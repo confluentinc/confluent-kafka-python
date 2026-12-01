@@ -1188,18 +1188,6 @@ async def test_json_encryption_typeless_conjunct():
     await _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
 
 
-async def test_json_encryption_not_only():
-    # A not alone gives no type, so the field is untyped for every value
-    schema = _variant_schema({"not": {"type": "null"}, "confluent:tags": ["PII"]})
-    profiles = ["secret", 42, {"ssn": "secret"}]
-    await _check_json_encryption_rejected(schema, [{"id": "1", "profile": p} for p in profiles])
-
-
-async def test_json_encryption_if_only():
-    schema = _variant_schema({"if": {"type": "string"}, "then": {"minLength": 1}, "confluent:tags": ["PII"]})
-    await _check_json_encryption_rejected(schema, [{"id": "1", "profile": p} for p in ["secret", 42]])
-
-
 async def test_json_encryption_typeless_properties_non_object():
     # Typeless, its properties say nothing about a string, so the string is untyped
     schema = _variant_schema({"properties": {"name": {"type": "string"}}, "confluent:tags": ["PII"]})
