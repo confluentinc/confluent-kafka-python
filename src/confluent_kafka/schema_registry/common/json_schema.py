@@ -190,13 +190,14 @@ def transform(
         elif one_of is not None:
             for subschema in one_of:
                 resolved = _match_subschema(subschema, message, ref_registry, ref_resolver)
-                if resolved is not None:
+                if resolved is not None and not _skips_branch(resolved, one_of, message, ref_registry, ref_resolver):
                     message = transform(ctx, resolved, ref_registry, ref_resolver, path, message, field_transform)
                     break
         elif any_of is not None:
+            original = message
             for subschema in any_of:
                 resolved = _match_subschema(subschema, message, ref_registry, ref_resolver)
-                if resolved is not None:
+                if resolved is not None and not _skips_branch(resolved, any_of, original, ref_registry, ref_resolver):
                     message = transform(ctx, resolved, ref_registry, ref_resolver, path, message, field_transform)
         # Also visit sibling properties/items at this level
         # (siblings to allOf/anyOf/oneOf).
@@ -251,6 +252,19 @@ def transform(
             if not rule_tags or not _disjoint(set(rule_tags), field_ctx.tags):
                 return field_transform(ctx, field_ctx, message)
     return message
+
+
+def _skips_branch(
+    resolved: JsonSchema, branches: List[JsonSchema], value: Any, registry: Registry, resolver: Resolver
+) -> bool:
+    # As in Java, a valid branch untyped for the value is skipped when another valid branch is concrete
+    if _value_type(resolved, value) != FieldType.ANY:
+        return False
+    for branch in branches:
+        other = _match_subschema(branch, value, registry, resolver)
+        if other is not None and other is not resolved and _is_concrete(other):
+            return True
+    return False
 
 
 def _transform_items(
@@ -595,13 +609,8 @@ def get_type(schema: JsonSchema) -> FieldType:
 
 
 # Keywords the transform walk follows or picks a type from. A schema with none of them is untyped
-# (FieldType.ANY), whatever value constraints (minLength, minItems, ...) it carries.
-_TYPING_KEYWORDS = frozenset(
-    "type enum const properties items prefixItems allOf anyOf oneOf $ref not if then else".split()
-)
-
-# Keywords the transform walk passes over rather than transforming a value against.
-_PASSED_OVER_KEYWORDS = frozenset({"not", "if", "then", "else"})
+# (FieldType.ANY), whatever value constraints (minLength, minItems, not, if, ...) it carries.
+_TYPING_KEYWORDS = frozenset("type enum const properties items prefixItems allOf anyOf oneOf $ref".split())
 
 
 # An untyped schema with one of these is a string schema for a string value, as in Java
@@ -610,6 +619,9 @@ _STRING_KEYWORDS = frozenset({"minLength", "maxLength", "pattern", "format"})
 
 def _value_type(schema: JsonSchema, value: Any) -> FieldType:
     schema_type = get_type(schema)
+    if schema_type == FieldType.RECORD and value is not None and not isinstance(value, dict) and "type" not in schema:
+        # Typeless, its properties say nothing about a value that is not an object
+        schema_type = FieldType.ANY
     if schema_type == FieldType.ANY and isinstance(value, str) and isinstance(schema, dict):
         if schema.keys() & _STRING_KEYWORDS:
             return FieldType.STRING
@@ -627,7 +639,7 @@ def _is_concrete(schema: Any) -> bool:
     no properties."""
     if not isinstance(schema, dict) or "$ref" in schema:
         return False
-    if not schema.keys() & (_TYPING_KEYWORDS - _PASSED_OVER_KEYWORDS):
+    if not schema.keys() & _TYPING_KEYWORDS:
         return False
     schema_type = get_type(schema)
     if schema_type == FieldType.ARRAY:
