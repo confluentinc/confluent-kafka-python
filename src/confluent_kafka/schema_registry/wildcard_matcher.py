@@ -73,7 +73,7 @@ def _wildcard_to_regexp(pattern: str, separator: str) -> str:
                 dst += '[^' + separator + ']*'
         elif c == '?':
             dst += '[^' + separator + ']'
-        elif c in ('.', '+', '{', '}', '(', ')', '|', '^', '$'):
+        elif c in ('.', '+', '{', '}', '(', ')', '|', '^', '$', '['):
             # These need to be escaped in regular expressions
             dst += '\\' + c
         elif c == '\\':

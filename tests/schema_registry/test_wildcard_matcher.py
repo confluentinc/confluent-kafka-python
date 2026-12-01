@@ -47,3 +47,11 @@ def test_wildcard_matcher():
     assert wildcard_match("alice.bob.eve", "a**")
     assert not wildcard_match("alice.bob.eve", "alice.bob*")
     assert wildcard_match("alice.bob.eve", "alice.bob**")
+
+
+def test_wildcard_matcher_literal_open_bracket():
+    from confluent_kafka.schema_registry.wildcard_matcher import wildcard_match
+
+    assert wildcard_match("[foo]", "[foo]")
+    assert wildcard_match("com.example[a]", "com.example[a]")
+    assert not wildcard_match("com.examplea", "com.example[a]")
