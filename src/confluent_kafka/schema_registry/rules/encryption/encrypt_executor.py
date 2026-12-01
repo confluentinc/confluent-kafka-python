@@ -586,7 +586,7 @@ class FieldEncryptionExecutorTransform(object):
         return {"metadata": metadata, "value": value}
 
 
-def _variant_parts(field_ctx: FieldContext, field_value: Any) -> Optional[Tuple[bytes, bytes]]:
+def _variant_parts(field_ctx: FieldContext, field_value: Any) -> Optional[Tuple[Optional[bytes], Optional[bytes]]]:
     if isinstance(field_value, Message):
         if field_value.DESCRIPTOR.full_name == _VARIANT_TYPE_NAME:
             return field_value.metadata, field_value.value

@@ -435,7 +435,9 @@ def transform(ctx: RuleContext, descriptor: Descriptor, message: Any, field_tran
 def _rule_names_field_tags(ctx: RuleContext) -> bool:
     field_ctx = ctx.current_field()
     rule_tags = ctx.rule.tags
-    return field_ctx is not None and bool(rule_tags) and not _disjoint(set(rule_tags), field_ctx.tags)
+    if field_ctx is None or not rule_tags:
+        return False
+    return not _disjoint(set(rule_tags), field_ctx.tags)
 
 
 def _transform_field(
