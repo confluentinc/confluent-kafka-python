@@ -1291,6 +1291,33 @@ def test_json_encryption_any_of_empty_branch():
     _check_json_encryption_rejected(schema, [{"id": "1", "profile": "secret"}])
 
 
+def test_json_encryption_any_of_nested_empty_branch():
+    # A branch from which an explicit empty schema is reached is never skipped
+    schema = _variant_schema(
+        {
+            "anyOf": [
+                {"type": "object", "properties": {"label": {"type": "string"}}},
+                {"anyOf": [{}, {"not": {"type": "null"}}]},
+            ],
+            "confluent:tags": ["PII"],
+        }
+    )
+    _check_json_encryption_rejected(schema, [{"id": "1", "profile": {"label": "public", "ssn": "123-45-6789"}}])
+
+
+def test_json_encryption_all_of_nested_empty_conjunct():
+    # Nor is such a conjunct; only a direct empty conjunct is skipped beside a concrete one
+    schema = _variant_schema({"allOf": [{"type": "string"}, {"allOf": [{}]}], "confluent:tags": ["PII"]})
+    _check_json_encryption_rejected(schema, [{"id": "1", "profile": "secret"}])
+
+
+def test_json_encryption_any_of_object_empty_branch():
+    schema = _variant_schema(
+        {"anyOf": [{"type": "object", "properties": {"label": {"type": "string"}}}, {}], "confluent:tags": ["PII"]}
+    )
+    _check_json_encryption_rejected(schema, [{"id": "1", "profile": {"label": "public", "ssn": "123-45-6789"}}])
+
+
 def test_json_encryption_any_of_object_branch():
     schema = _variant_schema({"anyOf": [{"type": "string"}, {"type": "object"}], "confluent:tags": ["PII"]})
     _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)

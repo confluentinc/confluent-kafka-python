@@ -184,7 +184,12 @@ def transform(
             # skipped when another conjunct is concrete; otherwise it is walked.
             typed = any(_is_concrete(*_resolve_with_resolver(s, ref_resolver)) for s in all_of)
             for subschema in all_of:
-                if typed and not _is_concrete(*_resolve_with_resolver(subschema, ref_resolver)):
+                conjunct, conjunct_resolver = _resolve_with_resolver(subschema, ref_resolver)
+                if (
+                    typed
+                    and not _is_concrete(conjunct, conjunct_resolver)
+                    and not _reaches_nested_empty(conjunct, conjunct_resolver)
+                ):
                     continue
                 message = transform(ctx, subschema, ref_registry, ref_resolver, path, message, field_transform)
         elif one_of is not None:
@@ -258,8 +263,8 @@ def _skips_branch(
     resolved: JsonSchema, branches: List[JsonSchema], value: Any, registry: Registry, resolver: Resolver
 ) -> bool:
     # As in Java, a valid branch with nothing to walk is skipped when another valid branch is
-    # concrete; an explicit empty schema is not, so a variant beside a type is still rejected
-    if _is_concrete(resolved, resolver) or _is_empty_schema(resolved):
+    # concrete; one that is or reaches an explicit empty schema is not, so a variant is still rejected
+    if _is_concrete(resolved, resolver) or _is_empty_schema(resolved) or _reaches_nested_empty(resolved, resolver):
         return False
     for branch in branches:
         other = _match_subschema(branch, value, registry, resolver)
@@ -678,6 +683,23 @@ def _is_concrete(schema: Any, ref_resolver: Resolver, seen: Optional[Set[int]] =
         # A tuple, or an array with no items schema, declares nothing to walk
         return "items" in schema and not _is_tuple(schema)
     return schema_type != FieldType.MAP
+
+
+def _reaches_nested_empty(schema: Any, ref_resolver: Resolver, seen: Optional[Set[int]] = None) -> bool:
+    """Whether an explicit empty schema can be reached from this one through nested allOf, anyOf,
+    oneOf and $ref; such a part is never skipped, so the empty schema is still reached."""
+    if not isinstance(schema, dict):
+        return False
+    seen = set() if seen is None else seen
+    if id(schema) in seen:
+        return False
+    seen.add(id(schema))
+    for key in _COMBINED_KEYWORDS & schema.keys():
+        for subschema in schema[key]:
+            part, part_resolver = _resolve_with_resolver(subschema, ref_resolver)
+            if _is_empty_schema(part) or _reaches_nested_empty(part, part_resolver, seen):
+                return True
+    return False
 
 
 def _resolve_with_resolver(schema: Any, ref_resolver: Resolver) -> Tuple[Any, Resolver]:
