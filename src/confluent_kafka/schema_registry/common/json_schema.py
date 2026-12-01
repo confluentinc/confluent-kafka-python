@@ -3,7 +3,7 @@ import ipaddress
 import logging
 import socket
 from io import BytesIO
-from typing import Any, List, Optional, Set, Union
+from typing import Any, List, Optional, Set, Tuple, Union
 from urllib.parse import urlsplit
 
 import referencing
@@ -182,9 +182,9 @@ def transform(
         if all_of is not None:
             # A conjunct that declares nothing to walk adds nothing the walk can use, so it is
             # skipped when another conjunct is concrete; otherwise it is walked.
-            typed = any(_is_concrete(_resolve_references(s, ref_resolver)) for s in all_of)
+            typed = any(_is_concrete(*_resolve_with_resolver(s, ref_resolver)) for s in all_of)
             for subschema in all_of:
-                if typed and not _is_concrete(_resolve_references(subschema, ref_resolver)):
+                if typed and not _is_concrete(*_resolve_with_resolver(subschema, ref_resolver)):
                     continue
                 message = transform(ctx, subschema, ref_registry, ref_resolver, path, message, field_transform)
         elif one_of is not None:
@@ -259,11 +259,11 @@ def _skips_branch(
 ) -> bool:
     # As in Java, a valid branch with nothing to walk is skipped when another valid branch is
     # concrete; an explicit empty schema is not, so a variant beside a type is still rejected
-    if _is_concrete(resolved) or _is_empty_schema(resolved):
+    if _is_concrete(resolved, resolver) or _is_empty_schema(resolved):
         return False
     for branch in branches:
         other = _match_subschema(branch, value, registry, resolver)
-        if other is not None and other is not resolved and _is_concrete(other):
+        if other is not None and other is not resolved and _is_concrete(other, resolver):
             return True
     return False
 
@@ -612,6 +612,8 @@ _TYPING_KEYWORDS = frozenset(
     "type enum const properties items prefixItems allOf anyOf oneOf $ref not if then else".split()
 )
 
+_COMBINED_KEYWORDS = frozenset({"allOf", "anyOf", "oneOf"})
+
 # Keywords the transform walk passes over rather than transforming a value against.
 _PASSED_OVER_KEYWORDS = frozenset({"not", "if", "then", "else"})
 
@@ -649,14 +651,27 @@ def _is_untyped_schema(schema: Any) -> bool:
     return schema is True or (isinstance(schema, dict) and not (schema.keys() & _TYPING_KEYWORDS))
 
 
-def _is_concrete(schema: Any) -> bool:
+def _is_concrete(schema: Any, ref_resolver: Resolver, seen: Optional[Set[int]] = None) -> bool:
     """Whether the transform walk transforms a value against this schema, rather than passing
     over it as it does a not, conditional, false, untyped or unresolved reference schema, or
     having nothing in it to walk, as a tuple or an array schema with no items, or an object
-    schema with no properties."""
+    schema with no properties. A schema that is only combined is concrete if one of its parts is."""
     if not isinstance(schema, dict) or "$ref" in schema:
         return False
-    if not schema.keys() & (_TYPING_KEYWORDS - _PASSED_OVER_KEYWORDS):
+    walked = schema.keys() & (_TYPING_KEYWORDS - _PASSED_OVER_KEYWORDS)
+    if not walked:
+        return False
+    if walked <= _COMBINED_KEYWORDS:
+        # The guard stops a schema that refers back to itself
+        seen = set() if seen is None else seen
+        if id(schema) in seen:
+            return False
+        seen.add(id(schema))
+        for key in walked:
+            for subschema in schema[key]:
+                part, part_resolver = _resolve_with_resolver(subschema, ref_resolver)
+                if _is_concrete(part, part_resolver, seen):
+                    return True
         return False
     schema_type = get_type(schema)
     if schema_type == FieldType.ARRAY:
@@ -665,7 +680,7 @@ def _is_concrete(schema: Any) -> bool:
     return schema_type != FieldType.MAP
 
 
-def _resolve_references(schema: Any, ref_resolver: Resolver) -> Any:
+def _resolve_with_resolver(schema: Any, ref_resolver: Resolver) -> Tuple[Any, Resolver]:
     seen = set()
     while isinstance(schema, dict) and "$ref" in schema and id(schema) not in seen:
         seen.add(id(schema))
@@ -674,7 +689,7 @@ def _resolve_references(schema: Any, ref_resolver: Resolver) -> Any:
         except Unresolvable:
             break
         schema, ref_resolver = resolved.contents, resolved.resolver
-    return schema
+    return schema, ref_resolver
 
 
 def _match_subschema(
