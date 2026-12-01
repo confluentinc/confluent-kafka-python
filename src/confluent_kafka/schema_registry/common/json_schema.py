@@ -315,7 +315,15 @@ def _transform_field(
     full_name = path + "." + prop_name
     try:
         value = message.get(prop_name)
-        ctx.enter_field(message, full_name, prop_name, _value_type(prop_schema, value), get_inline_tags(prop_schema))
+        field_type = _value_type(prop_schema, value)
+        if (
+            isinstance(prop_schema, dict)
+            and "$ref" in prop_schema
+            and _is_empty_schema(_resolve_with_resolver(prop_schema, ref_resolver)[0])
+        ):
+            # A reference to an empty schema is entered as ANY, as a plain {} is
+            field_type = FieldType.ANY
+        ctx.enter_field(message, full_name, prop_name, field_type, get_inline_tags(prop_schema))
         if value is not None:
             new_value = transform(ctx, prop_schema, ref_registry, ref_resolver, full_name, value, field_transform)
             if ctx.rule.kind == RuleKind.CONDITION:

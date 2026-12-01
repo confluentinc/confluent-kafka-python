@@ -1089,6 +1089,24 @@ def test_json_encryption_variant_in_tagged_object():
     _check_json_encryption_rejected(schema, [{"id": "1", "profile": {"name": "bob", "extra": {"ssn": "123-45-6789"}}}])
 
 
+def test_json_encryption_ref_to_variant_in_tagged_object():
+    # A reference to {} is entered as ANY, so it takes the enclosing object's tag as a plain {} does
+    schema = {
+        "type": "object",
+        "definitions": {"Any": {}},
+        "properties": {
+            "id": {"type": "string"},
+            "profile": {
+                "type": "object",
+                "confluent:tags": ["PII"],
+                "properties": {"name": {"type": "string"}, "extra": {"$ref": "#/definitions/Any"}},
+            },
+        },
+    }
+    _check_json_encryption_rejected(schema, [{"id": "1", "profile": {"name": "bob", "extra": {"ssn": "123-45-6789"}}}])
+    _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": {"name": "bob", "extra": None}}, 0)
+
+
 def test_json_encryption_variant_in_tagged_array():
     schema = _variant_schema({"type": "array", "confluent:tags": ["PII"], "items": {}})
     _check_json_encryption_rejected(schema, [{"id": "1", "profile": [{"ssn": "123-45-6789"}]}])
