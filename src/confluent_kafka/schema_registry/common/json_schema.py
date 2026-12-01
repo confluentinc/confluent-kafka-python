@@ -179,6 +179,8 @@ def transform(
     any_of = schema.get("anyOf")
     one_of = schema.get("oneOf")
     if all_of is not None or any_of is not None or one_of is not None:
+        # The node's own items or properties, walked below, count as concrete too
+        own = _declares_own_walk(schema)
         if all_of is not None:
             # A conjunct that declares nothing to walk adds nothing the walk can use, so it is
             # skipped when another conjunct is concrete; otherwise it is walked.
@@ -186,23 +188,27 @@ def transform(
             for subschema in all_of:
                 conjunct, conjunct_resolver = _resolve_with_resolver(subschema, ref_resolver)
                 if (
-                    typed
-                    and not _is_concrete(conjunct, conjunct_resolver)
+                    not _is_concrete(conjunct, conjunct_resolver)
                     and not _reaches_nested_empty(conjunct, conjunct_resolver)
+                    and (typed or (own and not _is_empty_schema(conjunct)))
                 ):
                     continue
                 message = transform(ctx, subschema, ref_registry, ref_resolver, path, message, field_transform)
         elif one_of is not None:
             for subschema in one_of:
                 resolved = _match_subschema(subschema, message, ref_registry, ref_resolver)
-                if resolved is not None and not _skips_branch(resolved, one_of, message, ref_registry, ref_resolver):
+                if resolved is not None and not _skips_branch(
+                    resolved, one_of, message, ref_registry, ref_resolver, own
+                ):
                     message = transform(ctx, resolved, ref_registry, ref_resolver, path, message, field_transform)
                     break
         elif any_of is not None:
             original = message
             for subschema in any_of:
                 resolved = _match_subschema(subschema, message, ref_registry, ref_resolver)
-                if resolved is not None and not _skips_branch(resolved, any_of, original, ref_registry, ref_resolver):
+                if resolved is not None and not _skips_branch(
+                    resolved, any_of, original, ref_registry, ref_resolver, own
+                ):
                     message = transform(ctx, resolved, ref_registry, ref_resolver, path, message, field_transform)
         # Also visit sibling properties/items at this level
         # (siblings to allOf/anyOf/oneOf).
@@ -260,17 +266,25 @@ def transform(
 
 
 def _skips_branch(
-    resolved: JsonSchema, branches: List[JsonSchema], value: Any, registry: Registry, resolver: Resolver
+    resolved: JsonSchema, branches: List[JsonSchema], value: Any, registry: Registry, resolver: Resolver, own: bool
 ) -> bool:
-    # As in Java, a valid branch with nothing to walk is skipped when another valid branch is
-    # concrete; one that is or reaches an explicit empty schema is not, so a variant is still rejected
+    # As in Java, a valid branch with nothing to walk is skipped when another valid branch, or the
+    # node's own items or properties, is concrete; one that is or reaches an empty schema is not
     if _is_concrete(resolved, resolver) or _is_empty_schema(resolved) or _reaches_nested_empty(resolved, resolver):
         return False
+    if own:
+        return True
     for branch in branches:
         other = _match_subschema(branch, value, registry, resolver)
         if other is not None and other is not resolved and _is_concrete(other, resolver):
             return True
     return False
+
+
+def _declares_own_walk(schema: dict) -> bool:
+    # A single items schema or declared properties, which the walk visits beside the combinators
+    single_items = isinstance(schema.get("items"), (dict, bool)) and "prefixItems" not in schema
+    return single_items or bool(schema.get("properties"))
 
 
 def _transform_items(

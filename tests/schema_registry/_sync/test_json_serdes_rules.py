@@ -1336,6 +1336,35 @@ def test_json_encryption_any_of_object_empty_branch():
     _check_json_encryption_rejected(schema, [{"id": "1", "profile": {"label": "public", "ssn": "123-45-6789"}}])
 
 
+def test_json_encryption_constraint_beside_own_items():
+    # The node's own items count as concrete, so a constraint-only conjunct is skipped
+    schema = _variant_schema(
+        {"type": "array", "items": {"type": "string"}, "allOf": [{"minItems": 1}], "confluent:tags": ["PII"]}
+    )
+    _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": ["secret"]}, 1)
+
+
+def test_json_encryption_constraint_branch_beside_own_items():
+    schema = _variant_schema(
+        {"type": "array", "items": {"type": "string"}, "anyOf": [{"minItems": 1}], "confluent:tags": ["PII"]}
+    )
+    _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": ["secret"]}, 1)
+
+
+def test_json_encryption_untagged_rule_constraint_beside_own_properties():
+    # So do its own properties: a rule with no tags encrypts id and pin once each
+    schema = _variant_schema(
+        {"type": "object", "anyOf": [{"required": ["pin"]}], "properties": {"pin": {"type": "string"}}}
+    )
+    _check_json_encryption_round_trip(schema, None, {"id": "1", "profile": {"pin": "secret"}}, 2)
+
+
+def test_json_encryption_empty_conjunct_beside_own_items():
+    # A direct {} conjunct is skipped only beside another concrete conjunct
+    schema = _variant_schema({"type": "array", "items": {"type": "string"}, "allOf": [{}], "confluent:tags": ["PII"]})
+    _check_json_encryption_rejected(schema, [{"id": "1", "profile": ["secret"]}])
+
+
 def test_json_encryption_any_of_object_branch():
     schema = _variant_schema({"anyOf": [{"type": "string"}, {"type": "object"}], "confluent:tags": ["PII"]})
     _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
