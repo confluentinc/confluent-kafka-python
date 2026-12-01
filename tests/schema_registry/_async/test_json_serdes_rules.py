@@ -1235,6 +1235,32 @@ async def test_json_encryption_not_branch_valid():
     await _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
 
 
+async def test_json_encryption_any_of_array_without_items():
+    # A valid branch with nothing to walk is skipped when another valid branch is concrete
+    schema = _variant_schema(
+        {"anyOf": [{"type": "array", "items": {"type": "string"}}, {"type": "array"}], "confluent:tags": ["PII"]}
+    )
+    await _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": ["secret"]}, 1)
+
+
+async def test_json_encryption_any_of_min_items_branch():
+    schema = _variant_schema(
+        {"anyOf": [{"type": "array", "items": {"type": "string"}}, {"minItems": 1}], "confluent:tags": ["PII"]}
+    )
+    await _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": ["secret"]}, 1)
+
+
+async def test_json_encryption_any_of_empty_branch():
+    # An explicit empty branch beside a type is a variant, so it is still rejected
+    schema = _variant_schema({"anyOf": [{"type": "string"}, {}], "confluent:tags": ["PII"]})
+    await _check_json_encryption_rejected(schema, [{"id": "1", "profile": "secret"}])
+
+
+async def test_json_encryption_any_of_object_branch():
+    schema = _variant_schema({"anyOf": [{"type": "string"}, {"type": "object"}], "confluent:tags": ["PII"]})
+    await _check_json_encryption_round_trip(schema, "PII", {"id": "1", "profile": "secret"}, 1)
+
+
 async def test_json_encryption_array_without_items():
     # No items schema is the same as items: {}
     schema = _variant_schema({"type": "array", "confluent:tags": ["PII"]})
