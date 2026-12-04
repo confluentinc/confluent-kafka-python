@@ -4,12 +4,22 @@
 
 ### Fixes
 - Avoid resubmitting successful `AIOProducer` batches when a later batch fails during a flush.
+- Fix a slowdown of `AvroSerializer` and `AvroDeserializer` (#2255): they expanded the
+  schema with `fastavro.expand_schema` and walked it for inline tags on every message.
+  Both results are now cached per schema, and the deserializer only computes them when
+  it executes rules.
 - Fix `AvroDeserializer` rejecting messages of 5 bytes or fewer when the schema GUID is
   sent in a header (`header_schema_id_serializer`), for example `int` keys or short
   strings. The length check now runs where the schema id framing is parsed, so it
   applies only to the bytes that actually carry the framing (payload prefix or header).
   Truncated framing now raises `SerializationError` for Avro, JSON Schema and Protobuf,
   and a prefix-framed Avro message with an empty body (5 bytes) is accepted.
+- Fix `AdminClient.describe_consumer_groups()` and `describe_user_scram_credentials()`
+  rejecting distinct names as duplicates when they are `str` subclasses, such as
+  `enum.StrEnum` members: librdkafka got pointers into copies of the names that had
+  already been released. `delete_consumer_groups()` also read such names after releasing
+  them. The three methods now raise `UnicodeEncodeError` for names with lone surrogates
+  instead of crashing.
 - When a message has more than one `__key_schema_id` / `__value_schema_id` header, the
   Schema Registry deserializers now use the last one, matching the Java client. They
   previously used the first.
@@ -19,8 +29,44 @@
   re-serialized with headers copied from an inbound message no longer carries both a
   schema id header and a payload prefix, which deserializers decoded as wrong values
   without raising an error.
+- Fix crashes when a topic, configuration property or header name, a configuration value
+  or a SCRAM user name cannot be encoded as UTF-8, such as a `str` with a lone surrogate
+  from `os.fsdecode()`: a NULL pointer was passed on to librdkafka. These now raise
+  `UnicodeEncodeError`, and `Producer.produce_batch()` no longer queues the message with
+  an empty value or key before raising it.
+- Fix a memory leak in `Producer.produce_batch()` when a message of the batch is invalid:
+  the state kept for each message before it, with a reference to its delivery callback,
+  was never released.
 - A Protobuf payload with truncated message indexes now raises `SerializationError`
   instead of `EOFError`.
+- Fix `ImportError` (circular import) when the Azure KMS module `azure_client` is imported before `azure_driver`
+- Fix `AdminClient.list_consumer_group_offsets()` and `alter_consumer_group_offsets()`
+  crashing the process when the request's `topic_partitions` is a `list` subclass or
+  holds a `TopicPartition` subclass (`list_consumer_group_offsets()` raised a
+  `SystemError` for the latter). These subclasses pass the request checks but are not
+  supported: both methods now raise `TypeError` for them.
+- Fix `confluent-kafka[rules]` failing to install on Python 3.14 unless google-re2
+  could be built from source: the `google-re2<1.1.20251105` pin, kept for Python 3.9
+  wheels, excluded the first google-re2 release with Python 3.14 wheels. It now
+  applies to Python 3.9 only.
+
+## v2.16.2
+
+v2.16.2 adds wheels for Python 3.15 and 3.15t and drops Python 3.8. The
+library code is the same as in v2.16.1.
+
+### Enhancements
+
+- Add Python 3.15 and 3.15t (free-threaded) wheels. The `rules` extra
+  (CSFLE and data quality rules) can't be installed on Python 3.15 yet, as
+  its `tink` and `google-re2` dependencies publish no Python 3.15 wheels (#2406)
+- Drop Python 3.8 support. Python 3.8 reached end of life in October 2024 (#2406)
+
+
+confluent-kafka-python 2.16.2 is based on librdkafka 2.16.0, see the
+[librdkafka release notes](https://github.com/confluentinc/librdkafka/releases/tag/v2.16.0)
+for a complete list of changes, enhancements, fixes and upgrade considerations.
+
 
 ## v2.16.1
 
