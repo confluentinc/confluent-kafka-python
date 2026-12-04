@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Deprecations
+- `Producer.list_topics()` is deprecated and now emits a `DeprecationWarning`. Use
+  `AdminClient.list_topics()` instead, which returns the same `ClusterMetadata`
+  (#756). `Consumer.list_topics()` and `AdminClient.list_topics()` are unchanged.
+
 ### Fixes
 - Fix a slowdown of `AvroSerializer` and `AvroDeserializer` (#2255): they expanded the
   schema with `fastavro.expand_schema` and walked it for inline tags on every message.
