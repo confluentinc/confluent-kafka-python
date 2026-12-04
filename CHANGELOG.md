@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Enhancements
+- Add `musllinux_1_2` wheels for Python 3.9–3.15 and free-threaded 3.14 and 3.15 on
+  Linux x86-64 and ARM64, using the Alpine libraries from `librdkafka.redist` (#520).
+
 ### Fixes
 - Fix a slowdown of `AvroSerializer` and `AvroDeserializer` (#2255): they expanded the
   schema with `fastavro.expand_schema` and walked it for inline tags on every message.
