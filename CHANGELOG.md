@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Fixes
+- Fix crashes in `Producer.produce(headers=...)` and `Producer.produce_batch()` when Python
+  code they run while converting the headers or the messages, such as a header key's
+  `__str__()`, changed the list or dict being converted. Like the other methods that take
+  a list, such as `Consumer.subscribe()` and the ones taking `TopicPartition` lists, they
+  now convert a copy of it with the GIL too, not only on free-threaded Python.
+  `ShareConsumer.subscribe()` now converts a copy on both.
 - Fix a slowdown of `AvroSerializer` and `AvroDeserializer` (#2255): they expanded the
   schema with `fastavro.expand_schema` and walked it for inline tags on every message.
   Both results are now cached per schema, and the deserializer only computes them when
