@@ -14,7 +14,7 @@
 
 import asyncio
 import concurrent.futures
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from typing import Self
@@ -178,6 +178,10 @@ class AIOConsumer:
 
     async def pause(self, *args: Any, **kwargs: Any) -> Any:
         return await self._call(self._consumer.pause, *args, **kwargs)
+
+    async def paused(self) -> List[confluent_kafka.TopicPartition]:
+        """Return the partitions that are currently paused. See :py:meth:`Consumer.paused`."""
+        return await self._call(self._consumer.paused)
 
     async def resume(self, *args: Any, **kwargs: Any) -> Any:
         return await self._call(self._consumer.resume, *args, **kwargs)

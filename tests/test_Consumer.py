@@ -834,3 +834,103 @@ def test_uninitialized_consumer_methods():
 
     with pytest.raises(RuntimeError, match="Consumer closed"):
         consumer.consumer_group_metadata()
+
+    with pytest.raises(RuntimeError, match="Consumer closed"):
+        consumer.paused()
+
+
+def test_paused_basic():
+    """Verify Consumer.paused() tracks paused partitions without a broker."""
+    conf = {'group.id': 'test', 'socket.timeout.ms': 10, 'session.timeout.ms': 100}
+    c = TestConsumer(conf)
+
+    tp0 = TopicPartition("topic_a", 0)
+    tp1 = TopicPartition("topic_a", 1)
+    tp2 = TopicPartition("topic_b", 0)
+
+    # Empty before assignment
+    assert c.paused() == []
+
+    # Pausing an unassigned partition is rejected per-partition by librdkafka
+    # and must not mark it paused.
+    c.pause([tp0])
+    assert c.paused() == []
+
+    c.assign([tp0, tp1, tp2])
+    assert c.paused() == []
+
+    # Pause a subset (also verify duplicate/idempotent pause and order)
+    c.pause([tp2, tp0])
+    c.pause([tp0])
+    paused = c.paused()
+    assert paused == [tp0, tp2]
+    assert tp0 in paused
+    assert tp1 not in paused
+    assert tp2 in paused
+
+    # Resuming an unassigned partition does not disturb paused ones;
+    # resuming a subset leaves the remaining paused partition(s).
+    c.resume([tp0])
+    assert c.paused() == [tp2]
+
+    # Resuming the rest clears paused()
+    c.resume([tp2])
+    assert c.paused() == []
+
+    c.close()
+
+    with pytest.raises(RuntimeError, match="Consumer closed"):
+        c.paused()
+
+
+def test_paused_cleared_on_assignment_changes():
+    """Verify paused() is updated on assign, unassign, incremental_unassign, and unsubscribe."""
+    conf = {'group.id': 'test', 'socket.timeout.ms': 10, 'session.timeout.ms': 100}
+    c = Consumer(conf)
+
+    tp0 = TopicPartition("test", 0)
+    tp1 = TopicPartition("test", 1)
+
+    # unassign() clears paused state
+    c.assign([tp0, tp1])
+    c.pause([tp0, tp1])
+    assert c.paused() == [tp0, tp1]
+    c.unassign()
+    assert c.paused() == []
+
+    # assign() replaces assignment and clears paused state
+    c.assign([tp0, tp1])
+    c.pause([tp0])
+    assert c.paused() == [tp0]
+    c.assign([tp1])
+    assert c.paused() == []
+
+    # incremental_unassign() removes only the unassigned partitions
+    c.pause([tp1])
+    c.incremental_assign([tp0])
+    c.pause([tp0])
+    assert c.paused() == [tp0, tp1]
+    c.incremental_unassign([tp0])
+    assert c.paused() == [tp1]
+
+    # unsubscribe() clears paused state
+    c.subscribe(["test"])
+    c.unsubscribe()
+    assert c.paused() == []
+
+    c.close()
+
+
+def test_paused_mutated_topic_partition():
+    """Verify mutating a user TopicPartition after pause() does not corrupt paused()."""
+    conf = {'group.id': 'test', 'socket.timeout.ms': 10, 'session.timeout.ms': 100}
+    c = TestConsumer(conf)
+
+    tp = TopicPartition("test", 0)
+    c.assign([tp])
+    c.pause([tp])
+
+    tp.partition = 99
+    assert c.paused() == [TopicPartition("test", 0)]
+
+    c.close()

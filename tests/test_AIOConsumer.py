@@ -177,6 +177,18 @@ class TestAIOConsumer:
         async with AIOConsumer(basic_config) as _:
             pass
 
+    @pytest.mark.asyncio
+    async def test_paused_delegates_to_consumer(self, mock_consumer, mock_common, basic_config):
+        """Test AIOConsumer.paused() delegates to underlying Consumer.paused()."""
+        expected = [TopicPartition('test', 0)]
+        mock_consumer.return_value.paused.return_value = expected
+
+        consumer = AIOConsumer(basic_config)
+        result = await consumer.paused()
+
+        mock_consumer.return_value.paused.assert_called_once_with()
+        assert result == expected
+
     # The tests below cover AIOConsumer's re-entrancy support.
 
     @pytest.mark.asyncio
