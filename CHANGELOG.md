@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Enhancements
+- Added `Consumer.paused()` and `AIOConsumer.paused()` returning the list of currently
+  assigned paused `TopicPartition`s (#1793).
+
 ### Fixes
 - Fix a slowdown of `AvroSerializer` and `AvroDeserializer` (#2255): they expanded the
   schema with `fastavro.expand_schema` and walked it for inline tags on every message.
