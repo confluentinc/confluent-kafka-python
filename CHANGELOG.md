@@ -4,7 +4,7 @@
 
 ### Enhancements
 - Added `Consumer.paused()` and `AIOConsumer.paused()` returning the list of currently
-  paused `TopicPartition`s (#1793).
+  assigned paused `TopicPartition`s (#1793).
 
 ### Fixes
 - Fix a slowdown of `AvroSerializer` and `AvroDeserializer` (#2255): they expanded the

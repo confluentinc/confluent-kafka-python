@@ -180,7 +180,7 @@ class AIOConsumer:
         return await self._call(self._consumer.pause, *args, **kwargs)
 
     async def paused(self) -> List[confluent_kafka.TopicPartition]:
-        """Return the partitions that are currently paused. See :py:meth:`Consumer.paused`."""
+        """Return the currently assigned partitions that are paused. See :py:meth:`Consumer.paused`."""
         return await self._call(self._consumer.paused)
 
     async def resume(self, *args: Any, **kwargs: Any) -> Any:

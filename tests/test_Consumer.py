@@ -1,4 +1,6 @@
 #!/usr/bin/env python
+import time
+
 import pytest
 
 from confluent_kafka import (
@@ -8,6 +10,7 @@ from confluent_kafka import (
     KafkaError,
     KafkaException,
     Message,
+    Producer,
     TopicPartition,
 )
 from tests.common import TestConsumer, call_until_callback_raises
@@ -883,37 +886,51 @@ def test_paused_basic():
         c.paused()
 
 
-def test_paused_cleared_on_assignment_changes():
-    """Verify paused() is updated on assign, unassign, incremental_unassign, and unsubscribe."""
+def test_paused_across_assignment_changes():
+    """Verify paused() reflects current assignment while preserving librdkafka pause state."""
     conf = {'group.id': 'test', 'socket.timeout.ms': 10, 'session.timeout.ms': 100}
     c = Consumer(conf)
 
     tp0 = TopicPartition("test", 0)
     tp1 = TopicPartition("test", 1)
 
-    # unassign() clears paused state
+    # unassign() hides paused partitions while unassigned, and re-assigning restores them
     c.assign([tp0, tp1])
     c.pause([tp0, tp1])
     assert c.paused() == [tp0, tp1]
     c.unassign()
     assert c.paused() == []
-
-    # assign() replaces assignment and clears paused state
     c.assign([tp0, tp1])
+    assert c.paused() == [tp0, tp1]
+
+    c.resume([tp0, tp1])
+    assert c.paused() == []
+
+    # assign() to a different partition set omits unassigned tp0, then restores it when reassigned
     c.pause([tp0])
     assert c.paused() == [tp0]
     c.assign([tp1])
     assert c.paused() == []
+    c.assign([tp0, tp1])
+    assert c.paused() == [tp0]
 
-    # incremental_unassign() removes only the unassigned partitions
+    # incremental_unassign() omits unassigned tp0; incremental_assign() restores it
     c.pause([tp1])
-    c.incremental_assign([tp0])
-    c.pause([tp0])
     assert c.paused() == [tp0, tp1]
     c.incremental_unassign([tp0])
     assert c.paused() == [tp1]
+    c.incremental_assign([tp0])
+    assert c.paused() == [tp0, tp1]
 
-    # unsubscribe() clears paused state
+    # resume() while unassigned clears the tracked pause state
+    c.unassign()
+    assert c.paused() == []
+    c.resume([tp0])
+    c.assign([tp0, tp1])
+    assert c.paused() == [tp1]
+
+    # unsubscribe() without prior assignment (or once assignment is cleared) has no paused partitions
+    c.unassign()
     c.subscribe(["test"])
     c.unsubscribe()
     assert c.paused() == []
@@ -934,3 +951,218 @@ def test_paused_mutated_topic_partition():
     assert c.paused() == [TopicPartition("test", 0)]
 
     c.close()
+
+
+def _make_mock_cluster(topic, values, num_partitions=1):
+    """Create a 1-broker mock cluster and produce `values` to partitions 0..num_partitions-1."""
+    producer = Producer({'test.mock.num.brokers': 1})
+    brokers = producer.list_topics(timeout=10).brokers.values()
+    bootstrap = ','.join(f'{b.host}:{b.port}' for b in brokers)
+    for partition in range(num_partitions):
+        for val in values:
+            producer.produce(topic, value=val, partition=partition)
+    assert producer.flush(10) == 0
+    return producer, bootstrap
+
+
+def _poll_until_message(consumer, timeout_s=2.0):
+    """Poll until a non-error message arrives, or return None on timeout."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        msg = consumer.poll(0.05)
+        if msg is not None:
+            assert msg.error() is None, msg.error()
+            return msg
+    return None
+
+
+def _poll_until_partition_message(consumer, partition, timeout_s=2.0):
+    """Poll until a non-error message from `partition` arrives, or return None on timeout."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        msg = consumer.poll(0.05)
+        if msg is not None:
+            assert msg.error() is None, msg.error()
+            if msg.partition() == partition:
+                return msg
+    return None
+
+
+@pytest.mark.parametrize('unassign_first', [False, True], ids=['assign', 'unassign_then_assign'])
+def test_paused_persists_across_reassignment_mock_broker(unassign_first):
+    """Verify paused() matches actual delivery when reassigning a paused partition."""
+    topic = 'test-paused-reassign'
+    producer, bootstrap = _make_mock_cluster(topic, [b'msg-0', b'msg-1'])
+
+    c = Consumer({'bootstrap.servers': bootstrap, 'group.id': 'test-paused-reassign'})
+    try:
+        # Unpaused control: reassigning at offset 1 delivers offset 1 immediately.
+        c.assign([TopicPartition(topic, 0, 0)])
+        m0 = _poll_until_message(c, timeout_s=5.0)
+        assert m0 is not None and m0.offset() == 0
+        if unassign_first:
+            c.unassign()
+        c.assign([TopicPartition(topic, 0, 1)])
+        assert c.paused() == []
+        m1_ctrl = _poll_until_message(c, timeout_s=5.0)
+        assert m1_ctrl is not None and m1_ctrl.offset() == 1 and m1_ctrl.value() == b'msg-1'
+
+        # Paused case: consume offset 0, pause, reassign at offset 1.
+        c.assign([TopicPartition(topic, 0, 0)])
+        m0 = _poll_until_message(c, timeout_s=5.0)
+        assert m0 is not None and m0.offset() == 0
+
+        tp = TopicPartition(topic, 0)
+        c.pause([tp])
+        assert c.paused() == [tp]
+
+        if unassign_first:
+            c.unassign()
+        c.assign([TopicPartition(topic, 0, 1)])
+
+        assert c.paused() == [tp]
+        assert _poll_until_message(c, timeout_s=0.5) is None
+
+        c.resume([tp])
+        assert c.paused() == []
+        m1 = _poll_until_message(c, timeout_s=5.0)
+        assert m1 is not None and m1.offset() == 1 and m1.value() == b'msg-1'
+    finally:
+        c.close()
+        producer.flush(1)
+
+
+def test_paused_persists_across_different_partition_set_mock_broker():
+    """Verify pause state persists when switching to another partition set and back."""
+    topic = 'test-paused-diff-parts'
+    producer, bootstrap = _make_mock_cluster(topic, [b'msg-0', b'msg-1'], num_partitions=2)
+
+    c = Consumer({'bootstrap.servers': bootstrap, 'group.id': 'test-paused-diff-parts'})
+    try:
+        tp0 = TopicPartition(topic, 0)
+
+        c.assign([TopicPartition(topic, 0, 0)])
+        m0 = _poll_until_message(c, timeout_s=5.0)
+        assert m0 is not None and m0.offset() == 0
+
+        c.pause([tp0])
+        assert c.paused() == [tp0]
+
+        # Switching to partition 1 omits tp0 from paused() and delivers tp1 normally.
+        c.assign([TopicPartition(topic, 1, 0)])
+        assert c.paused() == []
+        m_p1 = _poll_until_message(c, timeout_s=5.0)
+        assert m_p1 is not None and m_p1.partition() == 1 and m_p1.offset() == 0
+
+        # Returning to tp0 surfaces the preserved pause state and blocks delivery until resume().
+        c.assign([TopicPartition(topic, 0, 1)])
+        assert c.paused() == [tp0]
+        assert _poll_until_message(c, timeout_s=0.5) is None
+
+        c.resume([tp0])
+        assert c.paused() == []
+        m1 = _poll_until_message(c, timeout_s=5.0)
+        assert m1 is not None and m1.partition() == 0 and m1.offset() == 1
+    finally:
+        c.close()
+        producer.flush(1)
+
+
+def test_paused_persists_across_incremental_unassign_assign_mock_broker():
+    """Verify paused() matches delivery across incremental_unassign() and incremental_assign()."""
+    topic = 'test-paused-incremental'
+    producer, bootstrap = _make_mock_cluster(topic, [b'msg-0', b'msg-1'], num_partitions=2)
+
+    c = Consumer({'bootstrap.servers': bootstrap, 'group.id': 'test-paused-incremental'})
+    try:
+        tp0 = TopicPartition(topic, 0)
+
+        c.incremental_assign([TopicPartition(topic, 0, 0), TopicPartition(topic, 1, 0)])
+        m0 = _poll_until_partition_message(c, 0, timeout_s=5.0)
+        assert m0 is not None and m0.offset() == 0
+
+        c.pause([tp0])
+        assert c.paused() == [tp0]
+
+        c.incremental_unassign([tp0])
+        assert c.paused() == []
+
+        c.incremental_assign([TopicPartition(topic, 0, 1)])
+        assert c.paused() == [tp0]
+        assert _poll_until_partition_message(c, 0, timeout_s=0.5) is None
+
+        c.resume([tp0])
+        assert c.paused() == []
+        m1 = _poll_until_partition_message(c, 0, timeout_s=5.0)
+        assert m1 is not None and m1.offset() == 1
+    finally:
+        c.close()
+        producer.flush(1)
+
+
+def test_paused_resume_while_unassigned_mock_broker():
+    """Verify resume() while unassigned clears librdkafka pause state for future assignments."""
+    topic = 'test-paused-resume-unassigned'
+    producer, bootstrap = _make_mock_cluster(topic, [b'msg-0', b'msg-1'])
+
+    c = Consumer({'bootstrap.servers': bootstrap, 'group.id': 'test-paused-resume-unassigned'})
+    try:
+        tp0 = TopicPartition(topic, 0)
+        c.assign([TopicPartition(topic, 0, 0)])
+        m0 = _poll_until_message(c, timeout_s=5.0)
+        assert m0 is not None and m0.offset() == 0
+
+        c.pause([tp0])
+        assert c.paused() == [tp0]
+        c.unassign()
+        assert c.paused() == []
+
+        c.resume([tp0])
+        c.assign([TopicPartition(topic, 0, 1)])
+        assert c.paused() == []
+        m1 = _poll_until_message(c, timeout_s=5.0)
+        assert m1 is not None and m1.offset() == 1
+    finally:
+        c.close()
+        producer.flush(1)
+
+
+def test_paused_persists_across_unsubscribe_mock_broker():
+    """Verify pause state persists across unsubscribe() and later assign()."""
+    topic = 'test-paused-unsubscribe'
+    producer, bootstrap = _make_mock_cluster(topic, [b'msg-0', b'msg-1'])
+
+    c = Consumer(
+        {
+            'bootstrap.servers': bootstrap,
+            'group.id': 'test-paused-unsubscribe',
+            'auto.offset.reset': 'earliest',
+        }
+    )
+    try:
+        tp0 = TopicPartition(topic, 0)
+        c.subscribe([topic])
+        m0 = _poll_until_message(c, timeout_s=5.0)
+        assert m0 is not None and m0.offset() == 0
+
+        c.pause([tp0])
+        assert c.paused() == [tp0]
+
+        c.unsubscribe()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and c.assignment():
+            c.poll(0.05)
+        assert c.assignment() == []
+        assert c.paused() == []
+
+        c.assign([TopicPartition(topic, 0, 1)])
+        assert c.paused() == [tp0]
+        assert _poll_until_message(c, timeout_s=0.5) is None
+
+        c.resume([tp0])
+        assert c.paused() == []
+        m1 = _poll_until_message(c, timeout_s=5.0)
+        assert m1 is not None and m1.offset() == 1
+    finally:
+        c.close()
+        producer.flush(1)
