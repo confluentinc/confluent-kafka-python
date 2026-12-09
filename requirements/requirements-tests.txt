@@ -5,7 +5,7 @@ mypy
 attrs
 types-cachetools
 types-requests
-pytest
+pytest>=9.0.3
 pytest-timeout
 requests-mock
 respx
@@ -17,5 +17,5 @@ pytest-asyncio
 async-timeout
 
 # Formatting tools
-black>=24.0.0
+black>=26.10.1
 isort>=5.13.0
