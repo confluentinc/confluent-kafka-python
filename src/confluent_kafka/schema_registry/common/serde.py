@@ -138,6 +138,8 @@ class FieldType(str, Enum):
     DOUBLE = "DOUBLE"
     BOOLEAN = "BOOLEAN"
     NULL = "NULL"
+    # A value of any JSON type, from an empty schema; not primitive
+    ANY = "ANY"
 
 
 class FieldContext(object):
@@ -270,6 +272,12 @@ class RuleContext(object):
     ) -> FieldContext:
         all_tags = set(tags if tags is not None else self._get_inline_tags(full_name))
         all_tags.update(self.get_tags(full_name))
+        enclosing = self.current_field()
+        rule_tags = set(self.rule.tags or ())
+        if field_type == FieldType.ANY and enclosing is not None and rule_tags and rule_tags.isdisjoint(all_tags):
+            # As in Java, an ANY field whose own tags miss the rule takes its enclosing field's
+            # tags, so a tag on an enclosing object reaches it. Other types keep their own.
+            all_tags.update(enclosing.tags)
         field_context = FieldContext(containing_message, full_name, name, field_type, all_tags, field_descriptor)
         self._field_contexts.append(field_context)
         return field_context
