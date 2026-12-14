@@ -33,6 +33,12 @@
   from `os.fsdecode()`: a NULL pointer was passed on to librdkafka. These now raise
   `UnicodeEncodeError`, and `Producer.produce_batch()` no longer queues the message with
   an empty value or key before raising it.
+- Fix a crash when a consumed message carries a header key that is not valid UTF-8. A
+  record header key is a length-prefixed byte string on the wire, so a producer can put
+  any bytes in it; `Message.headers()` decoded it strictly, kept the resulting NULL in the
+  `(key, value)` tuple and handed that tuple back with an exception set, so reading the
+  key dereferenced NULL. Such a key now decodes with U+FFFD replacement characters, as in
+  the Java client.
 - Fix a memory leak in `Producer.produce_batch()` when a message of the batch is invalid:
   the state kept for each message before it, with a reference to its delivery callback,
   was never released.
