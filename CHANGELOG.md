@@ -48,6 +48,9 @@
   could be built from source: the `google-re2<1.1.20251105` pin, kept for Python 3.9
   wheels, excluded the first google-re2 release with Python 3.14 wheels. It now
   applies to Python 3.9 only.
+- Fix `SchemaRegistryClient.get_latest_with_metadata()` (sync and async) percent-encoding
+  the metadata keys and values twice, so a key or value containing a space, `&` or `/`
+  reached Schema Registry as, for example, `a%20b` instead of `a b` and matched nothing.
 
 ## v2.16.2
 
