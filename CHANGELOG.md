@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Fixes
+- Avoid resubmitting successful `AIOProducer` batches when a later batch fails during a flush.
 - Fix a slowdown of `AvroSerializer` and `AvroDeserializer` (#2255): they expanded the
   schema with `fastavro.expand_schema` and walked it for inline tags on every message.
   Both results are now cached per schema, and the deserializer only computes them when
