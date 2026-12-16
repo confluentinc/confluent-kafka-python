@@ -3,7 +3,7 @@ import ipaddress
 import logging
 import socket
 from io import BytesIO
-from typing import Any, List, Optional, Set, Union
+from typing import Any, List, Optional, Set, Tuple, Union
 from urllib.parse import urlsplit
 
 import referencing
@@ -162,12 +162,15 @@ def transform(
     field_transform: FieldTransform,
 ) -> Optional[JsonMessage]:
     # Only proceed to transform the message if schema is of dict type
-    if message is None or schema is None or isinstance(schema, bool):
+    if message is None or schema is None or schema is False:
         return message
+    if schema is True:
+        # Accepts any value, as an empty schema does
+        schema = {}
 
     field_ctx = ctx.current_field()
     if field_ctx is not None:
-        field_ctx.field_type = get_type(schema)
+        field_ctx.field_type = _value_type(schema, message)
     if isinstance(schema.get("type"), list) and len(schema["type"]) > 0:
         subschema = _validate_subtypes(schema, message, ref_registry, ref_resolver)
         if subschema is not None:
@@ -176,46 +179,60 @@ def transform(
     any_of = schema.get("anyOf")
     one_of = schema.get("oneOf")
     if all_of is not None or any_of is not None or one_of is not None:
+        # The node's own items or properties, walked below, count as concrete too
+        own = _declares_own_walk(schema, message)
         if all_of is not None:
+            # A conjunct that declares nothing to walk adds nothing the walk can use, so it is
+            # skipped when another conjunct is concrete; otherwise it is walked.
+            typed = any(_is_concrete(*_resolve_with_resolver(s, ref_resolver)) for s in all_of)
             for subschema in all_of:
+                conjunct, conjunct_resolver = _resolve_with_resolver(subschema, ref_resolver)
+                if (
+                    not _is_concrete(conjunct, conjunct_resolver)
+                    and not _reaches_nested_empty(conjunct, conjunct_resolver)
+                    and (typed or (own and not _is_empty_schema(conjunct)))
+                ):
+                    continue
                 message = transform(ctx, subschema, ref_registry, ref_resolver, path, message, field_transform)
         elif one_of is not None:
             for subschema in one_of:
-                resolved = _validate_subschema(subschema, message, ref_registry, ref_resolver)
-                if resolved is not None:
+                resolved = _match_subschema(subschema, message, ref_registry, ref_resolver)
+                if resolved is not None and not _skips_branch(
+                    resolved, one_of, message, ref_registry, ref_resolver, own
+                ):
                     message = transform(ctx, resolved, ref_registry, ref_resolver, path, message, field_transform)
                     break
         elif any_of is not None:
+            original = message
             for subschema in any_of:
-                resolved = _validate_subschema(subschema, message, ref_registry, ref_resolver)
-                if resolved is not None:
+                resolved = _match_subschema(subschema, message, ref_registry, ref_resolver)
+                if resolved is not None and not _skips_branch(
+                    resolved, any_of, original, ref_registry, ref_resolver, own
+                ):
                     message = transform(ctx, resolved, ref_registry, ref_resolver, path, message, field_transform)
         # Also visit sibling properties/items at this level
         # (siblings to allOf/anyOf/oneOf).
         props = schema.get("properties")
         if props is not None and isinstance(message, dict):
             for prop_name, prop_schema in props.items():
-                if isinstance(prop_schema, dict):
+                if isinstance(prop_schema, dict) or prop_schema is True:
                     _transform_field(
                         ctx, path, prop_name, message, prop_schema, ref_registry, ref_resolver, field_transform
                     )
-        items = schema.get("items")
-        if items is not None and isinstance(message, list):
-            message = [
-                transform(ctx, items, ref_registry, ref_resolver, path, item, field_transform) for item in message
-            ]
+        if ("items" in schema or "prefixItems" in schema) and isinstance(message, list):
+            message = _transform_items(ctx, schema, ref_registry, ref_resolver, path, message, field_transform)
         return message
-    items = schema.get("items")
-    if items is not None:
-        if isinstance(message, list):
-            return [transform(ctx, items, ref_registry, ref_resolver, path, item, field_transform) for item in message]
+    if isinstance(message, list) and (
+        "items" in schema or "prefixItems" in schema or get_type(schema) == FieldType.ARRAY
+    ):
+        return _transform_items(ctx, schema, ref_registry, ref_resolver, path, message, field_transform)
     ref = schema.get("$ref")
     if ref is not None:
         ref_schema = ref_resolver.lookup(ref)
         # As above: the resolver from the lookup carries the referenced resource's base URI.
         return transform(ctx, ref_schema.contents, ref_registry, ref_schema.resolver, path, message, field_transform)
 
-    schema_type = get_type(schema)
+    schema_type = _value_type(schema, message)
     if schema_type == FieldType.RECORD:
         props = schema.get("properties")
         if not isinstance(message, dict):
@@ -223,12 +240,24 @@ def transform(
             return message
         if props is not None:
             for prop_name, prop_schema in props.items():
-                if isinstance(prop_schema, dict):
+                if isinstance(prop_schema, dict) or prop_schema is True:
                     _transform_field(
                         ctx, path, prop_name, message, prop_schema, ref_registry, ref_resolver, field_transform
                     )
         return message
-    if schema_type in (FieldType.ENUM, FieldType.STRING, FieldType.INT, FieldType.DOUBLE, FieldType.BOOLEAN):
+    if schema_type == FieldType.MAP and isinstance(message, dict) and not message:
+        return message
+    # An untyped schema lands here too, as FieldType.ANY, and an object with no property
+    # declared to walk, as FieldType.MAP, whole, so an executor can reject either.
+    if schema_type in (
+        FieldType.MAP,
+        FieldType.ENUM,
+        FieldType.STRING,
+        FieldType.INT,
+        FieldType.DOUBLE,
+        FieldType.BOOLEAN,
+        FieldType.ANY,
+    ):
         if field_ctx is not None:
             rule_tags = ctx.rule.tags
             if not rule_tags or not _disjoint(set(rule_tags), field_ctx.tags):
@@ -236,20 +265,81 @@ def transform(
     return message
 
 
+def _skips_branch(
+    resolved: JsonSchema, branches: List[JsonSchema], value: Any, registry: Registry, resolver: Resolver, own: bool
+) -> bool:
+    # As in Java, a valid branch with nothing to walk is skipped when another valid branch, or the
+    # node's own items or properties, is concrete; one that is or reaches an empty schema is not
+    if _is_concrete(resolved, resolver) or _is_empty_schema(resolved) or _reaches_nested_empty(resolved, resolver):
+        return False
+    if own:
+        return True
+    for branch in branches:
+        other = _match_subschema(branch, value, registry, resolver)
+        if other is not None and other is not resolved and _is_concrete(other, resolver):
+            return True
+    return False
+
+
+def _declares_own_walk(schema: dict, value: Any) -> bool:
+    # A single items schema for an array, or declared properties for an object, which the walk
+    # visits beside the combinators; for another value they walk nothing
+    if isinstance(value, list):
+        return isinstance(schema.get("items"), (dict, bool)) and "prefixItems" not in schema
+    return isinstance(value, dict) and bool(schema.get("properties"))
+
+
+def _transform_items(
+    ctx: RuleContext,
+    schema: dict,
+    ref_registry: Registry,
+    ref_resolver: Resolver,
+    path: str,
+    message: list,
+    field_transform: FieldTransform,
+) -> list:
+    if _is_tuple(schema):
+        # As in Java, a tuple is not walked: a rule gets a non-empty one whole, as ARRAY
+        field_ctx = ctx.current_field()
+        if not message or field_ctx is None:
+            return message
+        field_ctx.field_type = FieldType.ARRAY
+        rule_tags = ctx.rule.tags
+        if not rule_tags or not _disjoint(set(rule_tags), field_ctx.tags):
+            return field_transform(ctx, field_ctx, message)
+        return message
+    # An element with no items schema is unconstrained, as under items: {}
+    items = schema.get("items")
+    item_schema = items if items is not None else True
+    return [transform(ctx, item_schema, ref_registry, ref_resolver, path, item, field_transform) for item in message]
+
+
+def _is_tuple(schema: dict) -> bool:
+    return isinstance(schema.get("items"), list) or "prefixItems" in schema
+
+
 def _transform_field(
     ctx: RuleContext,
     path: str,
     prop_name: str,
     message: dict,
-    prop_schema: dict,
+    prop_schema: JsonSchema,
     ref_registry: Registry,
     ref_resolver: Resolver,
     field_transform: FieldTransform,
 ):
     full_name = path + "." + prop_name
     try:
-        ctx.enter_field(message, full_name, prop_name, get_type(prop_schema), get_inline_tags(prop_schema))
         value = message.get(prop_name)
+        field_type = _value_type(prop_schema, value)
+        if (
+            isinstance(prop_schema, dict)
+            and "$ref" in prop_schema
+            and _is_empty_schema(_resolve_with_resolver(prop_schema, ref_resolver)[0])
+        ):
+            # A reference to an empty schema is entered as ANY, as a plain {} is
+            field_type = FieldType.ANY
+        ctx.enter_field(message, full_name, prop_name, field_type, get_inline_tags(prop_schema))
         if value is not None:
             new_value = transform(ctx, prop_schema, ref_registry, ref_resolver, full_name, value, field_transform)
             if ctx.rule.kind == RuleKind.CONDITION:
@@ -511,6 +601,8 @@ def _validate_subschema(
 
 
 def get_type(schema: JsonSchema) -> FieldType:
+    if _is_untyped_schema(schema):
+        return FieldType.ANY
     if isinstance(schema, bool):
         return FieldType.COMBINED
 
@@ -537,9 +629,123 @@ def get_type(schema: JsonSchema) -> FieldType:
 
     props = schema.get("properties")
     if props is not None:
-        return FieldType.RECORD
+        # An empty properties declares nothing to walk, as with a typed object
+        return FieldType.RECORD if props else FieldType.MAP
 
     return FieldType.NULL
+
+
+# Keywords the transform walk follows or picks a type from. A schema with none of them is untyped
+# (FieldType.ANY), whatever value constraints (minLength, minItems, ...) it carries.
+_TYPING_KEYWORDS = frozenset(
+    "type enum const properties items prefixItems allOf anyOf oneOf $ref not if then else".split()
+)
+
+_COMBINED_KEYWORDS = frozenset({"allOf", "anyOf", "oneOf"})
+
+# Keywords the transform walk passes over rather than transforming a value against.
+_PASSED_OVER_KEYWORDS = frozenset({"not", "if", "then", "else"})
+
+
+# An untyped schema with one of these is a string schema for a string value, as in Java
+_STRING_KEYWORDS = frozenset({"minLength", "maxLength", "pattern", "format"})
+
+
+def _value_type(schema: JsonSchema, value: Any) -> FieldType:
+    schema_type = get_type(schema)
+    typeless = isinstance(schema, dict) and "type" not in schema
+    if schema_type == FieldType.RECORD and value is not None and not isinstance(value, dict) and typeless:
+        # Typeless, its properties say nothing about a value that is not an object
+        schema_type = FieldType.ANY
+    if schema_type == FieldType.ANY and isinstance(value, str) and isinstance(schema, dict):
+        if schema.keys() & _STRING_KEYWORDS:
+            return FieldType.STRING
+    return schema_type
+
+
+# Keywords that constrain a value; a schema with none of them is empty and accepts anything
+_VALIDATION_KEYWORDS = frozenset("""
+    type enum const properties patternProperties additionalProperties required propertyNames
+    minProperties maxProperties dependencies dependentRequired dependentSchemas unevaluatedProperties
+    items prefixItems additionalItems contains minContains maxContains minItems maxItems uniqueItems
+    unevaluatedItems minLength maxLength pattern format minimum maximum exclusiveMinimum
+    exclusiveMaximum multipleOf allOf anyOf oneOf not if then else $ref $dynamicRef $recursiveRef
+    """.split())
+
+
+def _is_empty_schema(schema: Any) -> bool:
+    return schema is True or (isinstance(schema, dict) and not (schema.keys() & _VALIDATION_KEYWORDS))
+
+
+def _is_untyped_schema(schema: Any) -> bool:
+    return schema is True or (isinstance(schema, dict) and not (schema.keys() & _TYPING_KEYWORDS))
+
+
+def _is_concrete(schema: Any, ref_resolver: Resolver, seen: Optional[Set[int]] = None) -> bool:
+    """Whether the transform walk transforms a value against this schema, rather than passing
+    over it as it does a not, conditional, false, untyped or unresolved reference schema, or
+    having nothing in it to walk, as a tuple or an array schema with no items, or an object
+    schema with no properties. A schema that is only combined is concrete if one of its parts is."""
+    if not isinstance(schema, dict) or "$ref" in schema:
+        return False
+    walked = schema.keys() & (_TYPING_KEYWORDS - _PASSED_OVER_KEYWORDS)
+    if not walked:
+        return False
+    if walked <= _COMBINED_KEYWORDS:
+        # The guard stops a schema that refers back to itself
+        seen = set() if seen is None else seen
+        if id(schema) in seen:
+            return False
+        seen.add(id(schema))
+        for key in walked:
+            for subschema in schema[key]:
+                part, part_resolver = _resolve_with_resolver(subschema, ref_resolver)
+                if _is_concrete(part, part_resolver, seen):
+                    return True
+        return False
+    schema_type = get_type(schema)
+    if schema_type == FieldType.ARRAY:
+        # A tuple, or an array with no items schema, declares nothing to walk
+        return "items" in schema and not _is_tuple(schema)
+    return schema_type != FieldType.MAP
+
+
+def _reaches_nested_empty(schema: Any, ref_resolver: Resolver, seen: Optional[Set[int]] = None) -> bool:
+    """Whether an explicit empty schema can be reached from this one through nested allOf, anyOf,
+    oneOf and $ref; such a part is never skipped, so the empty schema is still reached."""
+    if not isinstance(schema, dict):
+        return False
+    seen = set() if seen is None else seen
+    if id(schema) in seen:
+        return False
+    seen.add(id(schema))
+    for key in _COMBINED_KEYWORDS & schema.keys():
+        for subschema in schema[key]:
+            part, part_resolver = _resolve_with_resolver(subschema, ref_resolver)
+            if _is_empty_schema(part) or _reaches_nested_empty(part, part_resolver, seen):
+                return True
+    return False
+
+
+def _resolve_with_resolver(schema: Any, ref_resolver: Resolver) -> Tuple[Any, Resolver]:
+    seen = set()
+    while isinstance(schema, dict) and "$ref" in schema and id(schema) not in seen:
+        seen.add(id(schema))
+        try:
+            resolved = ref_resolver.lookup(schema["$ref"])
+        except Unresolvable:
+            break
+        schema, ref_resolver = resolved.contents, resolved.resolver
+    return schema, ref_resolver
+
+
+def _match_subschema(
+    subschema: JsonSchema, message: JsonMessage, registry: Registry, resolver: Resolver
+) -> Optional[JsonSchema]:
+    # A true subschema matches any value, as an empty one does
+    if subschema is True:
+        return subschema
+    return _validate_subschema(subschema, message, registry, resolver)
 
 
 def _disjoint(tags1: Set[str], tags2: Set[str]) -> bool:
@@ -549,7 +755,9 @@ def _disjoint(tags1: Set[str], tags2: Set[str]) -> bool:
     return True
 
 
-def get_inline_tags(schema: dict) -> Set[str]:
+def get_inline_tags(schema: JsonSchema) -> Set[str]:
+    if not isinstance(schema, dict):
+        return set()
     tags = schema.get("confluent:tags")
     if tags is None:
         return set()

@@ -36,6 +36,8 @@ from confluent_kafka.schema_registry.serde import (
     FieldType,
     RuleAction,
     RuleContext,
+    variant_parts,
+    with_variant_parts,
 )
 from confluent_kafka.serialization import SerializationError
 
@@ -53,8 +55,8 @@ _INT64_MAX = 2**63 - 1
 
 
 class FieldRedactionExecutor(FieldRuleExecutor):
-    """Replaces tagged STRING/BYTES fields with ``<REDACTED>``; used by
-    :class:`DlqAction` to mask encrypted fields before writing to the DLQ."""
+    """Replaces tagged STRING/BYTES fields, and both parts of a tagged variant, with
+    ``<REDACTED>``; used by :class:`DlqAction` to mask encrypted fields before writing to the DLQ."""
 
     TYPE = "REDACT"
 
@@ -68,6 +70,10 @@ class FieldRedactionExecutor(FieldRuleExecutor):
         def _redact(ctx: RuleContext, field_ctx: FieldContext, field_value: Any) -> Any:
             if field_value is None:
                 return None
+            if variant_parts(field_ctx, field_value) is not None:
+                # A variant handed over whole: both parts are redacted, as Java redacts them as bytes
+                redacted = FieldRedactionExecutor.REDACTED_BYTES
+                return with_variant_parts(field_value, redacted, redacted)
             if field_ctx.field_type == FieldType.STRING:
                 return FieldRedactionExecutor.REDACTED_STRING
             elif field_ctx.field_type == FieldType.BYTES:

@@ -36,9 +36,12 @@ from confluent_kafka.schema_registry.common.avro import (
     _ContextStringIO,
     _schema_loads,
     get_inline_tags,
+    has_domain_rules,
     parse_schema_with_repo,
     transform,
     validate_message,
+    variants_from_raw,
+    without_variant_logical_type,
 )
 from confluent_kafka.schema_registry.common.schema_registry_client import RulePhase
 from confluent_kafka.schema_registry.rule_registry import RuleRegistry
@@ -791,6 +794,7 @@ class AsyncAvroDeserializer(AsyncBaseDeserializer):
         '_parsed_schemas',
         '_expanded_schemas',
         '_inline_tags',
+        '_raw_variant_schemas',
     ]
 
     _default_conf = {
@@ -828,6 +832,7 @@ class AsyncAvroDeserializer(AsyncBaseDeserializer):
         self._parsed_schemas = ParsedSchemaCache()
         self._expanded_schemas = ParsedSchemaCache()
         self._inline_tags = ParsedSchemaCache()
+        self._raw_variant_schemas: Dict[int, Tuple[AvroSchema, AvroSchema]] = {}
         self._use_schema_id = None
 
         conf_copy = self._default_conf.copy()
@@ -982,6 +987,16 @@ class AsyncAvroDeserializer(AsyncBaseDeserializer):
             isinstance(writer_schema, dict) and writer_schema.get("type") == "bytes"
         )
 
+        # With domain rules, variants are decoded raw: an encrypted one holds ciphertext, which is
+        # no valid Variant. They become Variants, validated as usual, after the read rules.
+        decode_reader_schema = reader_schema
+        raw_variants = False
+        if ctx is not None and subject is not None and has_domain_rules(reader_schema_raw):
+            decode_reader_schema = self._without_variant_logical_type(reader_schema)
+            raw_variants = decode_reader_schema is not reader_schema
+            if raw_variants:
+                writer_schema = self._without_variant_logical_type(writer_schema)
+
         if migrations and ctx is not None and subject is not None:
             if is_bytes:
                 # For simple bytes type, read payload directly
@@ -994,7 +1009,7 @@ class AsyncAvroDeserializer(AsyncBaseDeserializer):
                 # For simple bytes type, read payload directly
                 obj_dict = payload.read()
             else:
-                obj_dict = schemaless_reader(payload, writer_schema, reader_schema, self._return_record_name)
+                obj_dict = schemaless_reader(payload, writer_schema, decode_reader_schema, self._return_record_name)
 
         if ctx is not None and subject is not None:
             expanded_reader_schema = self._get_expanded_schema(reader_schema_raw, reader_schema)
@@ -1006,6 +1021,8 @@ class AsyncAvroDeserializer(AsyncBaseDeserializer):
             obj_dict = self._execute_rules(
                 ctx, subject, RuleMode.READ, None, reader_schema_raw, obj_dict, inline_tags, field_transformer, data
             )
+        if raw_variants:
+            obj_dict = variants_from_raw(expanded_reader_schema, obj_dict)
 
         if self._from_dict is not None:
             if ctx is None:
@@ -1013,6 +1030,14 @@ class AsyncAvroDeserializer(AsyncBaseDeserializer):
             return self._from_dict(obj_dict, ctx)
 
         return obj_dict
+
+    def _without_variant_logical_type(self, schema: AvroSchema) -> AvroSchema:
+        # Keyed by identity; the entry keeps the parsed schema alive so its id is not reused
+        cached = self._raw_variant_schemas.get(id(schema))
+        if cached is None or cached[0] is not schema:
+            cached = (schema, without_variant_logical_type(schema))
+            self._raw_variant_schemas[id(schema)] = cached
+        return cached[1]
 
     async def _get_parsed_schema(self, schema: Schema) -> AvroSchema:
         parsed_schema = self._parsed_schemas.get_parsed_schema(schema)
