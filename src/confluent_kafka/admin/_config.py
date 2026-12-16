@@ -197,9 +197,7 @@ class ConfigResource(object):
     def __lt__(self, other: object) -> bool:
         if not isinstance(other, ConfigResource):
             return NotImplemented
-        if self.restype < other.restype:
-            return True
-        return self.name.__lt__(other.name)
+        return (self.restype, self.name) < (other.restype, other.name)
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, ConfigResource):
