@@ -24,7 +24,7 @@ import struct
 import uuid
 from enum import Enum
 from threading import Lock
-from typing import Any, Callable, Dict, List, Optional, Set, TypeVar
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple, TypeVar
 
 from confluent_kafka.schema_registry import (
     _MAGIC_BYTE_V0,
@@ -34,6 +34,7 @@ from confluent_kafka.schema_registry import (
     topic_record_subject_name_strategy,
     topic_subject_name_strategy,
 )
+from confluent_kafka.schema_registry.confluent.type.variant_utils import Variant
 from confluent_kafka.schema_registry.schema_registry_client import Rule, RuleKind, RuleMode, Schema
 from confluent_kafka.schema_registry.wildcard_matcher import wildcard_match
 from confluent_kafka.serialization import SerializationContext, SerializationError
@@ -46,6 +47,8 @@ __all__ = [
     'RuleContext',
     'FieldTransform',
     'FieldTransformer',
+    'variant_parts',
+    'with_variant_parts',
     'RuleBase',
     'RuleExecutor',
     'FieldRuleExecutor',
@@ -297,6 +300,36 @@ class RuleContext(object):
 
 
 FieldTransform = Callable[[RuleContext, FieldContext, Any], Any]
+
+_VARIANT_TYPE_NAME = "confluent.type.Variant"
+
+
+def variant_parts(field_ctx: FieldContext, field_value: Any) -> Optional[Tuple[Optional[bytes], Optional[bytes]]]:
+    """The metadata and value of a variant a walk hands to a field transform whole, or None
+    for any other value: a Protobuf confluent.type.Variant message, or, for an Avro record
+    (the Avro walk hands over a record only for a variant), a Variant or its raw record."""
+    descriptor = getattr(field_value, "DESCRIPTOR", None)
+    if descriptor is not None:
+        if getattr(descriptor, "full_name", None) == _VARIANT_TYPE_NAME:
+            return field_value.metadata, field_value.value
+        return None
+    if field_ctx.field_type == FieldType.RECORD:
+        if isinstance(field_value, Variant):
+            return field_value.metadata, field_value.standalone_value_bytes()
+        if isinstance(field_value, dict):
+            return field_value.get("metadata"), field_value.get("value")
+    return None
+
+
+def with_variant_parts(field_value: Any, metadata: Optional[bytes], value: Optional[bytes]) -> Any:
+    """A variant like ``field_value`` holding the given parts: a new message of the same
+    Protobuf type, or else the Avro raw record, which the writer encodes as it is."""
+    if getattr(field_value, "DESCRIPTOR", None) is not None:
+        result = type(field_value)()
+        result.metadata = metadata
+        result.value = value
+        return result
+    return {"metadata": metadata, "value": value}
 
 
 FieldTransformer = Callable[[RuleContext, FieldTransform, Any], Any]
