@@ -19,6 +19,7 @@
 
 import base64
 import decimal
+import json
 import struct
 import uuid as uuid_mod
 
@@ -66,8 +67,6 @@ def test_parse_json_navigation_and_scalars():
 def test_field_by_key_binary_search_path():
     # More than the linear/binary-search threshold (32) fields exercises binary search.
     obj = {("k%02d" % i): i for i in range(40)}
-    import json
-
     v = vu.parse_json(json.dumps(obj))
     assert v.get_field_by_key("k39").get_long() == 39
     assert v.get_field_by_key("k00").get_long() == 0
@@ -251,6 +250,18 @@ def test_to_json_roundtrip_structure():
     src = '{"a":1,"b":[true,null,"x"],"c":{"d":2}}'
     # Object keys are emitted in sorted order.
     assert vu.parse_json(src).to_json() == '{"a":1,"b":[true,null,"x"],"c":{"d":2}}'
+
+
+def test_to_json_nested_large_containers():
+    # Both containers use large counts and multi-byte offsets. Insertion order
+    # differs from field order, so key IDs and value offsets matter.
+    fields = {"k%03d" % i: i for i in reversed(range(256))}
+    values = [fields, *range(255)]
+    doc = vu.parse_json(json.dumps({"data": values}))
+    child = doc.get_field_by_key("data")
+    assert child.to_json() == json.dumps(values, sort_keys=True, separators=(",", ":"))
+    key, value = child.get_element_at_index(0).get_field_at_index(255)
+    assert (key, value.get_long()) == ("k255", 255)
 
 
 def test_to_json_non_ascii_string_is_raw_utf8():
