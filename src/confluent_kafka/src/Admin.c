@@ -2503,6 +2503,13 @@ static PyObject *Admin_alter_user_scram_credentials(Handle *self,
                         if (salt != Py_None) {
                                 PyBytes_AsStringAndSize(salt, (char **)&c_salt,
                                                         &c_salt_size);
+                        } else {
+                                /* c_salt is declared outside the loop, so an
+                                 * omitted salt has to be cleared here rather
+                                 * than inherited from an earlier upsertion of
+                                 * the same batch. */
+                                c_salt      = NULL;
+                                c_salt_size = 0;
                         }
 
                         c_alterations[i] =
