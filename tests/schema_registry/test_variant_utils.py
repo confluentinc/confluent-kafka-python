@@ -329,6 +329,12 @@ def test_unsupported_metadata_version_raises():
         Variant(b"\x00", b"\x02\x00\x00")  # version 2 in metadata header
 
 
+def test_truncated_decimal_scale_raises_variant_error():
+    for code in (vu.DECIMAL4, vu.DECIMAL8, vu.DECIMAL16):
+        with pytest.raises(VariantError, match="index out of bounds"):
+            prim(code).get_decimal()
+
+
 def test_parse_json_malformed_raises():
     with pytest.raises(ValueError):
         vu.parse_json("{not json")

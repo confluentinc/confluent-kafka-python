@@ -42,6 +42,8 @@ from confluent_kafka.schema_registry.serde import (
     RuleContext,
     RuleError,
     RuleExecutor,
+    variant_parts,
+    with_variant_parts,
 )
 
 log = logging.getLogger(__name__)
@@ -566,4 +568,11 @@ class FieldEncryptionExecutorTransform(object):
         self.executor_transform = executor_transform
 
     def transform(self, ctx: RuleContext, field_ctx: FieldContext, field_value: Any) -> Any:
-        return self.executor_transform.transform(ctx, field_ctx.field_type, field_value)
+        parts = variant_parts(field_ctx, field_value)
+        if parts is None:
+            return self.executor_transform.transform(ctx, field_ctx.field_type, field_value)
+        # A variant handed over as one value: its metadata and value are encrypted separately
+        # as bytes, as two bytes fields would be.
+        metadata = self.executor_transform.transform(ctx, FieldType.BYTES, parts[0])
+        value = self.executor_transform.transform(ctx, FieldType.BYTES, parts[1])
+        return with_variant_parts(field_value, metadata, value)
