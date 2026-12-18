@@ -337,6 +337,10 @@ def _call_pause(c):
     c.pause([])
 
 
+def _call_paused(c):
+    c.paused()
+
+
 def _call_resume(c):
     c.resume([])
 
@@ -363,6 +367,7 @@ _LOCAL_ONLY_METHODS = [
     pytest.param(_call_store_offsets, id='store_offsets'),
     pytest.param(_call_position, id='position'),
     pytest.param(_call_pause, id='pause'),
+    pytest.param(_call_paused, id='paused'),
     pytest.param(_call_resume, id='resume'),
     pytest.param(_call_get_watermark_offsets_cached, id='get_watermark_offsets_cached'),
     pytest.param(_call_poll, id='poll'),

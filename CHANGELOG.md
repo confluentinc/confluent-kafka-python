@@ -4,6 +4,8 @@
 
 ### Enhancements
 
+- Added `Consumer.paused()` and `AIOConsumer.paused()` returning the list of currently
+  assigned paused `TopicPartition`s (#1793).
 - Drop Python 3.9 support. Python 3.9 reached end of life in October 2025
 
 ### Fixes
