@@ -52,6 +52,10 @@
   could be built from source: the `google-re2<1.1.20251105` pin, kept for Python 3.9
   wheels, excluded the first google-re2 release with Python 3.14 wheels. It now
   applies to Python 3.9 only.
+- `DekRegistryClient` now percent-encodes the kek name in its request paths, so a name
+  holding a path separator stays one path segment. A kek name is taken from the
+  `encrypt.kek.name` rule parameter of a schema, and one such as `kek/../../../subjects`
+  made the client request a different Schema Registry endpoint.
 
 ## v2.16.2
 
