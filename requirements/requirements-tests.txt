@@ -12,7 +12,7 @@ respx
 # Lets respx mock httpx2.
 pytest-httpx2
 pytest_cov
-pluggy<1.6.0
+pluggy<1.7.1
 pytest-asyncio
 async-timeout
 
