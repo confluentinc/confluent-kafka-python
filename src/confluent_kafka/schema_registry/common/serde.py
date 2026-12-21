@@ -669,6 +669,10 @@ class ParsedSchemaCache(object):
 class SchemaId(object):
     __slots__ = ['schema_type', 'id', 'guid', 'message_indexes']
 
+    # Most bytes a 64-bit varint occupies on the wire. The message indexes are ints,
+    # so no conformant writer emits one this long.
+    _MAX_VARINT_LEN = 10
+
     def __init__(
         self,
         schema_type: str,
@@ -769,6 +773,7 @@ class SchemaId(object):
 
         Raises:
             EOFError: if buffer is empty
+            SerializationError: if the varint is longer than _MAX_VARINT_LEN bytes
         """
 
         value = 0
@@ -781,6 +786,10 @@ class SchemaId(object):
                 shift += 7
                 if not (i & 0x80):
                     break
+                if shift >= 7 * SchemaId._MAX_VARINT_LEN:
+                    raise SerializationError(
+                        "Invalid schema id framing: varint is longer than {} bytes".format(SchemaId._MAX_VARINT_LEN)
+                    )
 
             if zigzag:
                 value = (value >> 1) ^ -(value & 1)
