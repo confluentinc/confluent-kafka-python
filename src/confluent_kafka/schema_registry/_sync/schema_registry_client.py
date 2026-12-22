@@ -148,6 +148,10 @@ class _AbstractOAuthClient(_BearerFieldProvider):
                     )
                 time.sleep(full_jitter(self.retries_wait_ms, self.retries_max_wait_ms, i) / 1000)
 
+    def close(self) -> None:
+        if hasattr(self, 'client') and self.client is not None:
+            self.client.close()
+
 
 class _OAuthClient(_AbstractOAuthClient):
     def __init__(
@@ -617,6 +621,16 @@ class _RestClient(_BaseRestClient):
             time.sleep(full_jitter(self.retries_wait_ms, self.retries_max_wait_ms, i) / 1000)
         return response  # type: ignore[return-value]
 
+    def close(self) -> None:
+        """
+        Close the underlying HTTP session and any owned token client.
+
+        Safe to call more than once.
+        """
+        self.session.close()
+        if hasattr(self.bearer_field_provider, 'close'):
+            self.bearer_field_provider.close()
+
 
 class SchemaRegistryClient(object):
     """
@@ -721,7 +735,7 @@ class SchemaRegistryClient(object):
         The client is unusable afterwards. Safe to call more than once.
         """
         if self._rest_client is not None:
-            self._rest_client.session.close()
+            self._rest_client.close()
 
     def config(self):
         return self._conf
@@ -831,7 +845,7 @@ class SchemaRegistryClient(object):
             `GET Schema API Reference <https://docs.confluent.io/current/schema-registry/develop/api.html#get--schemas-ids-int-%20id>`_
         """  # noqa: E501
 
-        result = self._cache.get_schema_by_id(subject_name, schema_id)
+        result = self._cache.get_schema_by_id(subject_name, schema_id, fmt=fmt, reference_format=reference_format)
         if result is not None:
             return result[1]
 
@@ -846,9 +860,21 @@ class SchemaRegistryClient(object):
 
         registered_schema = RegisteredSchema.from_dict(response)
 
-        self._cache.set_schema(subject_name, schema_id, registered_schema.guid, registered_schema.schema)
+        self._cache.set_schema(
+            subject_name,
+            schema_id,
+            registered_schema.guid,
+            registered_schema.schema,
+            fmt=fmt,
+            reference_format=reference_format,
+        )
         if subject_name is not None:
-            self._cache.set_registered_schema(registered_schema.schema, registered_schema)
+            self._cache.set_registered_schema(
+                registered_schema.schema,
+                registered_schema,
+                fmt=fmt,
+                reference_format=reference_format,
+            )
 
         return registered_schema.schema
 
@@ -872,7 +898,7 @@ class SchemaRegistryClient(object):
          `GET Schema API Reference <https://docs.confluent.io/current/schema-registry/develop/api.html#get--schemas-ids-int-%20id>`_
         """  # noqa: E501
 
-        schema = self._cache.get_schema_by_guid(guid)
+        schema = self._cache.get_schema_by_guid(guid, fmt=fmt)
         if schema is not None:
             return schema
 
@@ -883,7 +909,13 @@ class SchemaRegistryClient(object):
 
         registered_schema = RegisteredSchema.from_dict(response)
 
-        self._cache.set_schema(None, registered_schema.schema_id, registered_schema.guid, registered_schema.schema)
+        self._cache.set_schema(
+            None,
+            registered_schema.schema_id,
+            registered_schema.guid,
+            registered_schema.schema,
+            fmt=fmt,
+        )
 
         return registered_schema.schema
 
@@ -1000,7 +1032,7 @@ class SchemaRegistryClient(object):
             `POST Subject API Reference <https://docs.confluent.io/current/schema-registry/develop/api.html#post--subjects-(string-%20subject)>`_
         """  # noqa: E501
 
-        registered_schema = self._cache.get_registered_by_subject_schema(subject_name, schema)
+        registered_schema = self._cache.get_registered_by_subject_schema(subject_name, schema, fmt=fmt)
         if registered_schema is not None:
             return registered_schema
 
@@ -1016,16 +1048,19 @@ class SchemaRegistryClient(object):
 
         result = RegisteredSchema.from_dict(response)
 
-        # Ensure the schema matches the input
+        # Ensure the schema matches the input when fmt is None, or use formatted schema if fmt is specified
+        ret_schema = (
+            schema if (fmt is None or result.schema is None or result.schema.schema_str is None) else result.schema
+        )
         registered_schema = RegisteredSchema(
             schema_id=result.schema_id,
             guid=result.guid,
             subject=result.subject,
             version=result.version,
-            schema=schema,
+            schema=ret_schema,
         )
 
-        self._cache.set_registered_schema(schema, registered_schema)
+        self._cache.set_registered_schema(schema, registered_schema, fmt=fmt)
 
         return registered_schema
 
@@ -1108,8 +1143,11 @@ class SchemaRegistryClient(object):
             `GET Subject Version API Reference <https://docs.confluent.io/current/schema-registry/develop/api.html#get--subjects-(string-%20subject)-versions-(versionId-%20version)>`_
         """  # noqa: E501
 
+        cache_key = subject_name if fmt is None else (subject_name, fmt)
         with self._latest_lock:
-            registered_schema = self._latest_version_cache.get(subject_name, None)
+            registered_schema = self._latest_version_cache.get(cache_key, None)
+            if registered_schema is None and fmt is None:
+                registered_schema = self._latest_version_cache.get((subject_name, None), None)
         if registered_schema is not None:
             return registered_schema
 
@@ -1119,7 +1157,7 @@ class SchemaRegistryClient(object):
         registered_schema = RegisteredSchema.from_dict(response)
 
         with self._latest_lock:
-            self._latest_version_cache[subject_name] = registered_schema
+            self._latest_version_cache[cache_key] = registered_schema
 
         return registered_schema
 
@@ -1142,9 +1180,17 @@ class SchemaRegistryClient(object):
             SchemaRegistryError: if the version can't be found or is invalid.
         """  # noqa: E501
 
-        cache_key = (subject_name, frozenset(metadata.items()), deleted)
+        cache_key = (
+            (subject_name, frozenset(metadata.items()), deleted)
+            if fmt is None
+            else (subject_name, frozenset(metadata.items()), deleted, fmt)
+        )
         with self._latest_lock:
             registered_schema = self._latest_with_metadata_cache.get(cache_key, None)
+            if registered_schema is None and fmt is None:
+                registered_schema = self._latest_with_metadata_cache.get(
+                    (subject_name, frozenset(metadata.items()), deleted, None), None
+                )
         if registered_schema is not None:
             return registered_schema
 
@@ -1192,7 +1238,7 @@ class SchemaRegistryClient(object):
         """  # noqa: E501
 
         if version != "latest":  # Skip cache lookup for reading the latest version
-            registered_schema = self._cache.get_registered_by_subject_version(subject_name, version)
+            registered_schema = self._cache.get_registered_by_subject_version(subject_name, version, fmt=fmt)
             if registered_schema is not None:
                 return registered_schema
 
@@ -1201,7 +1247,7 @@ class SchemaRegistryClient(object):
 
         registered_schema = RegisteredSchema.from_dict(response)
 
-        self._cache.set_registered_schema(registered_schema.schema, registered_schema)
+        self._cache.set_registered_schema(registered_schema.schema, registered_schema, fmt=fmt)
 
         return registered_schema
 

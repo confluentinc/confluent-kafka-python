@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+package tests;
+
+import "confluent/meta.proto";
+import "confluent/type/variant.proto";
+
+// Variants in a repeated field and as map values, tagged so a field rule can reach them.
+message VariantCollections {
+  repeated .confluent.type.Variant items = 1 [(.confluent.field_meta) = { tags: ["PII"] }];
+  map<string, .confluent.type.Variant> entries = 2 [(.confluent.field_meta) = { tags: ["PII"] }];
+}
+
+// A lone tagged variant, so a rule with no tags meets no other field type.
+message SingleVariant {
+  .confluent.type.Variant data = 1 [(.confluent.field_meta) = { tags: ["PII"] }];
+}

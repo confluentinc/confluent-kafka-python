@@ -566,7 +566,11 @@ Admin_config_dict_to_c(void *c_obj, PyObject *dict, const char *op_name) {
                         goto done;
                 }
 
-                k = cfl_PyUnistr_AsUTF8(ks, &ks8);
+                if (!(k = cfl_PyUnistr_AsUTF8(ks, &ks8))) {
+                        Py_DECREF(ks);
+                        Py_XDECREF(ks8);
+                        goto done; /* e.g. UnicodeEncodeError */
+                }
 
                 if (!(vs = cfl_PyObject_Unistr(vo)) ||
                     !(v = cfl_PyUnistr_AsUTF8(vs, &vs8))) {
@@ -847,6 +851,7 @@ Admin_delete_topics(Handle *self, PyObject *args, PyObject *kwargs) {
                 PyObject *topic = PyList_GET_ITEM(topics, i);
                 PyObject *utopic;
                 PyObject *uotopic = NULL;
+                const char *c_topic;
 
                 if (topic == Py_None ||
                     !(utopic = cfl_PyObject_Unistr(topic))) {
@@ -858,8 +863,11 @@ Admin_delete_topics(Handle *self, PyObject *args, PyObject *kwargs) {
                         goto done;
                 }
 
-                c_objs[i] = rd_kafka_DeleteTopic_new(
-                    cfl_PyUnistr_AsUTF8(utopic, &uotopic));
+                if (!(c_topic = cfl_PyUnistr_AsUTF8(utopic, &uotopic))) {
+                        Py_DECREF(utopic);
+                        goto done; /* e.g. UnicodeEncodeError */
+                }
+                c_objs[i] = rd_kafka_DeleteTopic_new(c_topic);
 
                 Py_XDECREF(utopic);
                 Py_XDECREF(uotopic);
@@ -2154,6 +2162,7 @@ static PyObject *Admin_describe_user_scram_credentials(Handle *self,
         PyObject *result       = NULL;
         int future_incremented = 0;
         CallState cs;
+        PyObject *user_strs = NULL; /* str() of each user, see below */
 
         /* users is a list of strings. */
         if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OO|f", kws, &users,
@@ -2192,6 +2201,10 @@ static PyObject *Admin_describe_user_scram_credentials(Handle *self,
                 user_cnt = (int)PyList_Size(users);
                 if (user_cnt > 0)
                         c_users = malloc(sizeof(char *) * user_cnt);
+                /* c_users[i] points into the str() of user i, which can be
+                 * a new object: keep them until librdkafka has copied them */
+                if (!(user_strs = PyList_New(user_cnt)))
+                        goto done;
 
                 for (i = 0; i < user_cnt; i++) {
                         PyObject *user = PyList_GET_ITEM(users, i);
@@ -2216,8 +2229,10 @@ static PyObject *Admin_describe_user_scram_credentials(Handle *self,
                                 goto done;
                         }
 
+                        PyList_SET_ITEM(user_strs, i, u_user);
                         c_users[i] = cfl_PyUnistr_AsUTF8(u_user, &uo_user);
-                        Py_XDECREF(u_user);
+                        if (!c_users[i])
+                                goto done; /* e.g. UnicodeEncodeError */
                         Py_XDECREF(uo_user);
                 }
         }
@@ -2246,6 +2261,7 @@ done:
         free(c_users);
         if (rkqu)
                 rd_kafka_queue_destroy(rkqu); /* drop ref from get_background */
+        Py_XDECREF(user_strs);
         if (c_options)
                 rd_kafka_AdminOptions_destroy(c_options);
         /* Release our extra ref only on failure; on success the opaque keeps
@@ -2414,7 +2430,8 @@ static PyObject *Admin_alter_user_scram_credentials(Handle *self,
                 }
 
                 Py_DECREF(user);
-                c_user = cfl_PyUnistr_AsUTF8(u_user, &uo_user);
+                if (!(c_user = cfl_PyUnistr_AsUTF8(u_user, &uo_user)))
+                        goto err; /* e.g. UnicodeEncodeError */
 
                 if (PyObject_IsInstance(alteration,
                                         UserScramCredentialUpsertion_type)) {
@@ -2529,8 +2546,10 @@ static PyObject *Admin_alter_user_scram_credentials(Handle *self,
                         mechanism = NULL;
                 }
 
-                Py_DECREF(u_user);
-                Py_XDECREF(uo_user);
+                /* Not left pointing to released objects: the error path
+                 * releases them in the next iteration. */
+                Py_CLEAR(u_user);
+                Py_CLEAR(uo_user);
         }
         /* Use librdkafka's background thread queue to automatically dispatch
          * Admin_background_event_cb() when the admin operation is finished. */
@@ -2620,6 +2639,7 @@ Admin_describe_consumer_groups(Handle *self, PyObject *args, PyObject *kwargs) {
         const char **c_groups              = NULL;
         rd_kafka_AdminOptions_t *c_options = NULL;
         CallState cs;
+        PyObject *group_strs = NULL; /* str() of each group id, see below */
         rd_kafka_queue_t *rkqu;
         int groups_cnt     = 0;
         int i              = 0;
@@ -2659,6 +2679,10 @@ Admin_describe_consumer_groups(Handle *self, PyObject *args, PyObject *kwargs) {
 #endif
 
         c_groups = malloc(sizeof(char *) * groups_cnt);
+        /* c_groups[i] points into the str() of group i, which can be a new
+         * object: keep them until librdkafka has copied them */
+        if (!(group_strs = PyList_New(groups_cnt)))
+                goto err;
 
         for (i = 0; i < groups_cnt; i++) {
                 PyObject *group = PyList_GET_ITEM(group_ids, i);
@@ -2675,9 +2699,11 @@ Admin_describe_consumer_groups(Handle *self, PyObject *args, PyObject *kwargs) {
                         goto err;
                 }
 
+                PyList_SET_ITEM(group_strs, i, ugroup);
                 c_groups[i] = cfl_PyUnistr_AsUTF8(ugroup, &uogroup);
+                if (!c_groups[i])
+                        goto err; /* e.g. UnicodeEncodeError */
 
-                Py_XDECREF(ugroup);
                 Py_XDECREF(uogroup);
         }
 
@@ -2711,6 +2737,7 @@ Admin_describe_consumer_groups(Handle *self, PyObject *args, PyObject *kwargs) {
                                         c_options, rkqu);
         CallState_end(self, &cs);
 
+        Py_XDECREF(group_strs);
         if (c_groups) {
                 free(c_groups);
         }
@@ -2723,6 +2750,7 @@ Admin_describe_consumer_groups(Handle *self, PyObject *args, PyObject *kwargs) {
         Handle_rk_use_end(self);
         Py_RETURN_NONE;
 err:
+        Py_XDECREF(group_strs);
         if (c_groups) {
                 free(c_groups);
         }
@@ -2817,6 +2845,8 @@ Admin_describe_topics(Handle *self, PyObject *args, PyObject *kwargs) {
 
                         c_topics[i] = cfl_PyUnistr_AsUTF8(topic, &uotopic);
                         Py_XDECREF(uotopic);
+                        if (!c_topics[i])
+                                goto err; /* e.g. UnicodeEncodeError */
 
                         if (!c_topics[i][0]) {
                                 PyErr_Format(
@@ -3060,12 +3090,18 @@ Admin_delete_consumer_groups(Handle *self, PyObject *args, PyObject *kwargs) {
                 }
 
                 group_id_string = cfl_PyUnistr_AsUTF8(ks, &ks8);
+                if (!group_id_string) {
+                        Py_DECREF(ks);
+                        goto err; /* e.g. UnicodeEncodeError */
+                }
+
+                /* group_id_string points into ks, which can be a new object:
+                 * release it once rd_kafka_DeleteGroup_new() has copied it */
+                c_delete_group_ids[i] =
+                    rd_kafka_DeleteGroup_new(group_id_string);
 
                 Py_DECREF(ks);
                 Py_XDECREF(ks8);
-
-                c_delete_group_ids[i] =
-                    rd_kafka_DeleteGroup_new(group_id_string);
         }
 
         /* Use librdkafka's background thread queue to automatically dispatch
@@ -3129,6 +3165,7 @@ PyObject *Admin_list_consumer_group_offsets(Handle *self,
                                             PyObject *kwargs) {
         PyObject *request, *future, *require_stable_obj = NULL;
         int requests_cnt;
+        int r;
         struct Admin_options options                = Admin_options_INITIALIZER;
         PyObject *ConsumerGroupTopicPartitions_type = NULL;
         rd_kafka_AdminOptions_t *c_options          = NULL;
@@ -3209,8 +3246,11 @@ PyObject *Admin_list_consumer_group_offsets(Handle *self,
                 goto err;
         }
 
-        if (!PyObject_IsInstance(single_request,
-                                 ConsumerGroupTopicPartitions_type)) {
+        r = PyObject_IsInstance(single_request,
+                                ConsumerGroupTopicPartitions_type);
+        if (r == -1)
+                goto err; /* Exception raised by IsInstance() */
+        if (!r) {
                 PyErr_SetString(PyExc_ImportError,
                                 "Each request should be of "
                                 "ConsumerGroupTopicPartitions type");
@@ -3227,12 +3267,13 @@ PyObject *Admin_list_consumer_group_offsets(Handle *self,
                 goto err;
         }
 
-        cfl_PyObject_GetAttr(single_request, "topic_partitions",
-                             &topic_partitions, &PyList_Type, 0, 1);
+        if (!cfl_PyObject_GetAttr(single_request, "topic_partitions",
+                                  &topic_partitions, &PyList_Type, 1, 1))
+                goto err;
 
-        if (topic_partitions != Py_None) {
-                c_topic_partitions = py_to_c_parts(topic_partitions);
-        }
+        if (topic_partitions != Py_None &&
+            !(c_topic_partitions = py_to_c_parts(topic_partitions)))
+                goto err; /* Exception raised by py_to_c_parts() */
 
         c_obj = malloc(sizeof(rd_kafka_ListConsumerGroupOffsets_t *) *
                        requests_cnt);
@@ -3316,6 +3357,7 @@ PyObject *Admin_alter_consumer_group_offsets(Handle *self,
                                              PyObject *kwargs) {
         PyObject *request, *future;
         int requests_cnt;
+        int r;
         struct Admin_options options                = Admin_options_INITIALIZER;
         PyObject *ConsumerGroupTopicPartitions_type = NULL;
         rd_kafka_AdminOptions_t *c_options          = NULL;
@@ -3391,8 +3433,11 @@ PyObject *Admin_alter_consumer_group_offsets(Handle *self,
                 goto err;
         }
 
-        if (!PyObject_IsInstance(single_request,
-                                 ConsumerGroupTopicPartitions_type)) {
+        r = PyObject_IsInstance(single_request,
+                                ConsumerGroupTopicPartitions_type);
+        if (r == -1)
+                goto err; /* Exception raised by IsInstance() */
+        if (!r) {
                 PyErr_SetString(PyExc_ImportError,
                                 "Each request should be of "
                                 "ConsumerGroupTopicPartitions type");
@@ -3409,12 +3454,18 @@ PyObject *Admin_alter_consumer_group_offsets(Handle *self,
                 goto err;
         }
 
-        cfl_PyObject_GetAttr(single_request, "topic_partitions",
-                             &topic_partitions, &PyList_Type, 0, 1);
+        if (!cfl_PyObject_GetAttr(single_request, "topic_partitions",
+                                  &topic_partitions, &PyList_Type, 1, 1))
+                goto err;
 
-        if (topic_partitions != Py_None) {
-                c_topic_partitions = py_to_c_parts(topic_partitions);
+        if (topic_partitions == Py_None) {
+                PyErr_SetString(PyExc_ValueError,
+                                "topic_partitions is mandatory for alter "
+                                "consumer offset operation");
+                goto err;
         }
+        if (!(c_topic_partitions = py_to_c_parts(topic_partitions)))
+                goto err; /* Exception raised by py_to_c_parts() */
 
         c_obj    = malloc(sizeof(rd_kafka_AlterConsumerGroupOffsets_t *) *
                           requests_cnt);

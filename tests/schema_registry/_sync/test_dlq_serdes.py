@@ -28,6 +28,7 @@ from confluent_kafka.schema_registry._sync.json_schema import JSONSerializer
 from confluent_kafka.schema_registry._sync.protobuf import ProtobufSerializer
 from confluent_kafka.schema_registry.avro import AvroDeserializer, AvroSerializer
 from confluent_kafka.schema_registry.common.serde import clear_original_key, get_original_key
+from confluent_kafka.schema_registry.confluent.type.variant_utils import Variant
 from confluent_kafka.schema_registry.protobuf import _schema_to_str
 from confluent_kafka.schema_registry.rule_registry import RuleOverride, RuleRegistry
 from confluent_kafka.schema_registry.rules.cel.cel_executor import CelExecutor
@@ -46,7 +47,7 @@ proto_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'data', 'p
 if proto_path not in sys.path:
     sys.path.insert(0, proto_path)
 
-from tests.schema_registry.data.proto import example_pb2  # noqa: E402
+from tests.schema_registry.data.proto import example_pb2, variant_collections_pb2  # noqa: E402
 
 
 class FakeClock(Clock):
@@ -204,6 +205,52 @@ def test_avro_dlq_encryption_write_redaction():
     assert DlqAction.RULE_EXCEPTION in headers_dict
     # redaction runs on a copy: the caller's object keeps its original value
     assert obj['stringField'] == 'hi'
+
+
+_VARIANT_SCHEMA = {
+    'type': 'record',
+    'name': 'confluent.type.Variant',
+    'logicalType': 'variant',
+    'fields': [{'name': 'metadata', 'type': 'bytes'}, {'name': 'value', 'type': 'bytes'}],
+}
+
+
+def _check_avro_dlq_variant_redaction(payload):
+    FieldEncryptionExecutor.register_with_clock(FakeClock())
+    producer = _register_dlq_action()
+
+    conf = {'url': _BASE_URL}
+    client = SchemaRegistryClient.new_client(conf)
+    ser_conf = {'auto.register.schemas': False, 'use.latest.version': True}
+    schema = {
+        'type': 'record',
+        'name': 'test',
+        'fields': [
+            {'name': 'intField', 'type': 'int'},
+            {'name': 'payload', 'type': _VARIANT_SCHEMA, 'confluent:tags': ['PII']},
+        ],
+    }
+    rule = _encrypt_rule(kms_type='bad-kms', on_failure="DLQ,NONE")
+    client.register_schema(_SUBJECT, Schema(json.dumps(schema), "AVRO", [], None, RuleSet(None, [rule])))
+
+    ser = AvroSerializer(client, schema_str=None, conf=ser_conf, rule_conf={'secret': 'mysecret'})
+    with pytest.raises(SerializationError, match="Rule failed: test-encrypt"):
+        ser({'intField': 123, 'payload': payload}, SerializationContext(_TOPIC, MessageField.VALUE))
+
+    assert len(producer.records) == 1
+    value = producer.records[0][2]
+    # both parts of the tagged variant are redacted, as Java redacts them as bytes
+    redacted = FieldRedactionExecutor.REDACTED_STRING
+    assert json.loads(value) == {'intField': 123, 'payload': {'metadata': redacted, 'value': redacted}}
+    assert b'123-45-6789' not in value
+
+
+def test_avro_dlq_encryption_write_redaction_variant_record():
+    _check_avro_dlq_variant_redaction({'metadata': b'\x01\x00\x00', 'value': b'-123-45-6789'})
+
+
+def test_avro_dlq_encryption_write_redaction_variant_object():
+    _check_avro_dlq_variant_redaction(Variant(b'-123-45-6789', b'\x01\x00\x00'))
 
 
 def test_avro_dlq_encryption_read_ciphertext_and_replay_skip():
@@ -646,3 +693,32 @@ def test_proto_dlq_encryption_write_redaction():
     assert b'The Castle' in value
     # redaction runs on a copy: the caller's object keeps its original value
     assert obj.name == 'Kafka'
+
+
+def test_proto_dlq_encryption_write_redaction_variant():
+    FieldEncryptionExecutor.register_with_clock(FakeClock())
+    producer = _register_dlq_action()
+
+    conf = {'url': _BASE_URL}
+    client = SchemaRegistryClient.new_client(conf)
+    ser_conf = {'auto.register.schemas': False, 'use.latest.version': True, 'use.deprecated.format': False}
+    rule = _encrypt_rule(kms_type='bad-kms', on_failure="DLQ,NONE")
+    msg_type = variant_collections_pb2.SingleVariant
+    client.register_schema(
+        _SUBJECT,
+        Schema(_schema_to_str(msg_type.DESCRIPTOR.file), "PROTOBUF", [], None, RuleSet(None, [rule])),
+    )
+
+    obj = msg_type()
+    obj.data.metadata = b'\x01\x00\x00'
+    obj.data.value = b'-123-45-6789'
+    ser = ProtobufSerializer(msg_type, client, conf=ser_conf, rule_conf={'secret': 'mysecret'})
+    with pytest.raises(SerializationError, match="Rule failed: test-encrypt"):
+        ser(obj, SerializationContext(_TOPIC, MessageField.VALUE))
+
+    assert len(producer.records) == 1
+    value = producer.records[0][2]
+    # both parts of the tagged variant are redacted; protobuf JSON writes bytes as base64
+    redacted = base64.b64encode(FieldRedactionExecutor.REDACTED_BYTES).decode('ascii')
+    assert json.loads(value) == {'data': {'metadata': redacted, 'value': redacted}}
+    assert obj.data.value == b'-123-45-6789'
