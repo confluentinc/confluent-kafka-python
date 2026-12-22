@@ -100,6 +100,10 @@ for py in 3.10 ; do
     mkdir -p $testdir/tests
     cp tests/*.py $testdir/tests/
     cp -r tests/common $testdir/tests/
+    # tests/test_strings_not_utf8_encodable.py imports subprocess_isolated from
+    # this package, so it must be present in the staged tests.
+    mkdir -p $testdir/tests/concurrency
+    cp tests/concurrency/__init__.py tests/concurrency/_subprocess_isolation.py $testdir/tests/concurrency/
     cp pyproject.toml $testdir/
     # Remove tests that depend on the project tools/ directory
     rm -f $testdir/tests/test_unasync.py $testdir/tests/test_check_existing_files.py
