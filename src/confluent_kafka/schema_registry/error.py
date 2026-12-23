@@ -37,6 +37,9 @@ class SchemaRegistryError(Exception):
 
         error_message (str): Description of the error
 
+        retry_after (float, optional): The wait, in seconds, requested by the
+            response's Retry-After header (uncapped), or None.
+
     See Also:
         `API Error Reference <https://docs.confluent.io/current/schema-registry/develop/api.html#errors>`_
 
@@ -44,10 +47,13 @@ class SchemaRegistryError(Exception):
 
     UNKNOWN = -1
 
-    def __init__(self, http_status_code: int, error_code: int, error_message: str) -> None:
+    def __init__(
+        self, http_status_code: int, error_code: int, error_message: str, retry_after: Optional[float] = None
+    ) -> None:
         self.http_status_code = http_status_code
         self.error_code = error_code
         self.error_message = error_message
+        self.retry_after = retry_after
 
     def __repr__(self) -> str:
         return str(self)
