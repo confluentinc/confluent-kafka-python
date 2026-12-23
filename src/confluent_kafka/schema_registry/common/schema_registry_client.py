@@ -14,8 +14,12 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import email.utils
+import math
 import random
+import re
 from collections import defaultdict
+from datetime import datetime, timezone
 from enum import Enum
 from threading import Lock
 from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar, cast
@@ -90,6 +94,58 @@ def is_retriable(status_code: int) -> bool:
 def full_jitter(base_delay_ms: int, max_delay_ms: int, retries_attempted: int) -> float:
     no_jitter_delay = base_delay_ms * (2.0**retries_attempted)
     return random.random() * min(no_jitter_delay, max_delay_ms)
+
+
+# ASCII digits only: int() also accepts a sign, underscores and non-ASCII digits
+_RETRY_AFTER_SECONDS = re.compile(r'[0-9]+')
+
+
+def _retry_after_from(headers: Any) -> Optional[float]:
+    """Returns the wait, in seconds, requested by the first Retry-After header, or None. Never raises."""
+    try:
+        # get() would join repeated headers with ", ", and HTTP dates contain commas
+        values = headers.get_list('Retry-After')
+        return _parse_retry_after(values[0] if values else None, datetime.now(timezone.utc))
+    except Exception:
+        return None
+
+
+def _parse_retry_after(value: Optional[str], now: datetime) -> Optional[float]:
+    """Returns the wait, in seconds, for a Retry-After value (seconds or an HTTP date), or None if invalid."""
+    if value is None:
+        return None
+    value = value.strip(' \t')
+    if _RETRY_AFTER_SECONDS.fullmatch(value):
+        digits = value.lstrip('0')
+        if len(digits) > 15:  # far longer than any cap; int() rejects over 4300 digits
+            return math.inf
+        return float(int(digits or '0'))
+    try:
+        date = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    if date.tzinfo is None:  # asctime and "-0000" dates carry no zone; HTTP dates are GMT
+        date = date.replace(tzinfo=timezone.utc)
+    return max((date - now).total_seconds(), 0.0)
+
+
+def _retry_delay(base_delay_ms: int, max_delay_ms: int, retries_attempted: int, retry_after: Optional[float]) -> float:
+    """
+    Returns the delay, in milliseconds, before the next attempt: the Retry-After wait (seconds) plus up to
+    10% jitter, capped by max_delay_ms; or full_jitter's backoff if there is no wait of at least 1 ms.
+    """
+    if retry_after is None or retry_after < 0.001:
+        return full_jitter(base_delay_ms, max_delay_ms, retries_attempted)
+    if max_delay_ms <= 0:  # time.sleep() raises on a negative delay
+        return 0
+    if retry_after * 1000 >= max_delay_ms:  # 90-100% of the cap, so capped clients don't retry together
+        return max_delay_ms - _jitter_up_to(max_delay_ms // 10)
+    retry_after_ms = int(retry_after * 1000)
+    return retry_after_ms + _jitter_up_to(min(retry_after_ms // 10, max_delay_ms - retry_after_ms))
+
+
+def _jitter_up_to(max_jitter_ms: int) -> int:
+    return random.randint(0, max_jitter_ms) if max_jitter_ms > 0 else 0
 
 
 class _SchemaCache(object):
