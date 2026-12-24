@@ -5,6 +5,7 @@ import subprocess
 PYTHON_SOAK_TEST_BRANCH = 'master'
 
 LIBRDKAFKA_VERSIONS = [
+    '2.17.0-RC1',
     '2.16.0',
     '2.15.1',
     '2.14.2',
@@ -24,6 +25,7 @@ LIBRDKAFKA_VERSIONS = [
 ]
 
 PYTHON_VERSIONS = [
+    '2.17.0rc1',
     '2.16.2',
     '2.15.1',
     '2.14.2',
