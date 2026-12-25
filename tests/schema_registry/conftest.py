@@ -284,6 +284,9 @@ USERINFO = 'mock_user:mock_password'
 # {HTTP method: { path : count}}
 COUNTER = {'DELETE': defaultdict(int), 'GET': defaultdict(int), 'POST': defaultdict(int), 'PUT': defaultdict(int)}
 
+# Query parameters of the requests made to /subjects/<subject>/metadata, in order.
+METADATA_QUERIES = []
+
 
 def _auth_matcher(request):
     headers = request.headers
@@ -430,6 +433,7 @@ def get_schema_versions_callback(request, route):
 
 def get_subject_metadata_callback(request, route):
     COUNTER['GET'][request.url.path] += 1
+    METADATA_QUERIES.append(request.url.params)
 
     path_match = re.match(SUBJECTS_METADATA_RE, request.url.path)
     subject = path_match.group(1)
