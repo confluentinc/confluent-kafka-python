@@ -48,6 +48,15 @@ def test_types():
         ConfigResource(ResourceType.TOPIC, None)
 
 
+def test_config_resource_ordering():
+    topic = ConfigResource(ResourceType.TOPIC, "b")
+    broker = ConfigResource(ResourceType.BROKER, "a")
+    assert topic < broker
+    assert not broker < topic
+    assert sorted([broker, topic]) == [topic, broker]
+    assert ConfigResource(ResourceType.TOPIC, "a") < ConfigResource(ResourceType.TOPIC, "b")
+
+
 def test_acl_binding_type():
     attrs = [
         ResourceType.TOPIC,
