@@ -52,6 +52,11 @@
   could be built from source: the `google-re2<1.1.20251105` pin, kept for Python 3.9
   wheels, excluded the first google-re2 release with Python 3.14 wheels. It now
   applies to Python 3.9 only.
+- The schema id framing decoder now rejects a message index varint longer than the 10
+  bytes a 64-bit value occupies, instead of accumulating continuation bytes without a
+  limit. A Protobuf payload or `__key_schema_id` / `__value_schema_id` header whose
+  index array is 1 MiB of continuation bytes took 6.4 minutes of CPU to reject; it now
+  raises `SerializationError` after 15 bytes.
 
 ## v2.16.2
 

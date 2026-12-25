@@ -226,3 +226,17 @@ def test_schema_id_from_bytes_raises_serialization_error_when_message_indexes_ar
 
     with pytest.raises(SerializationError, match="truncated message indexes"):
         schema_id.from_bytes(io.BytesIO(b'\x00\x00\x00\x00\x01'))
+
+
+# The array length varint, then an entry of an array declared with one element.
+@pytest.mark.parametrize("prefix", [b'', b'\x02'], ids=["array-length", "array-entry"])
+def test_schema_id_from_bytes_rejects_overlong_message_index_varint(prefix):
+    schema_id = SchemaId("PROTOBUF")
+    framing = b'\x00\x00\x00\x00\x01'
+    payload = io.BytesIO(framing + prefix + b'\xff' * 65536)
+
+    with pytest.raises(SerializationError, match="varint is longer than 10 bytes"):
+        schema_id.from_bytes(payload)
+
+    # Stops at the byte that overruns the varint rather than reading the rest.
+    assert payload.tell() == len(framing) + len(prefix) + SchemaId._MAX_VARINT_LEN
