@@ -4,6 +4,8 @@
 
 ### Enhancements
 
+- Speed up `Variant.to_json()` by decoding each object or array header once
+  rather than once per field or element.
 - Drop Python 3.9 support. Python 3.9 reached end of life in October 2025
 
 ### Fixes
