@@ -50,6 +50,7 @@ from confluent_kafka.schema_registry.common.schema_registry_client import (
     ServerConfig,
     _AsyncStaticFieldProvider,
     _SchemaCache,
+    _strip_userinfo,
     full_jitter,
     is_retriable,
     is_success,
@@ -338,11 +339,11 @@ class _AsyncBaseRestClient(object):
                 "ssl.certificate.location required when" " configuring ssl.key.location or ssl.key.password"
             )
 
-        parsed = urlparse(self.base_urls[0])
-        try:
-            userinfo = (unquote(parsed.username), unquote(parsed.password))
-        except (AttributeError, TypeError):
+        parsed = next((p for p in map(urlparse, self.base_urls) if p.username or p.password), None)
+        if parsed is None:
             userinfo = ("", "")
+        else:
+            userinfo = (unquote(parsed.username or ""), unquote(parsed.password or ""))
         if 'basic.auth.user.info' in conf_copy:
             if userinfo != ('', ''):
                 raise ValueError(
@@ -359,6 +360,11 @@ class _AsyncBaseRestClient(object):
                 raise ValueError("basic.auth.user.info must be in the form" " of {username}:{password}")
 
         self.auth = userinfo if userinfo != ('', '') else None
+
+        # The credentials go out in the Authorization header from here on. Left in the
+        # urls they also end up in httpx's request log line and on the request url of
+        # every response and transport exception the caller sees.
+        self.base_urls = [_strip_userinfo(url) for url in self.base_urls]
 
         # The following adds support for proxy config
         # If specified: it uses the specified proxy details when making requests
