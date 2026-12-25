@@ -1,6 +1,6 @@
 # Confluent Python Client for Apache Kafka - CHANGELOG
 
-## Unreleased
+## v2.17.0-RC2
 
 ### Enhancements
 
