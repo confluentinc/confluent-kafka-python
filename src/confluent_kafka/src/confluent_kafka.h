@@ -416,6 +416,8 @@ typedef struct {
                          */
                         atomic_ulong_t gate_owner;
                         atomic_int_t gate_depth;
+                        PyObject *paused_partitions; /* set of (topic,
+                                                        partition) tuples */
                 } Consumer;
 
                 struct {

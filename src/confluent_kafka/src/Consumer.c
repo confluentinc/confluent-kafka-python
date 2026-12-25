@@ -59,6 +59,10 @@ static void Consumer_clear0(Handle *self) {
                 rd_kafka_queue_destroy(self->u.Consumer.rkqu);
                 self->u.Consumer.rkqu = NULL;
         }
+        if (self->u.Consumer.paused_partitions) {
+                Py_DECREF(self->u.Consumer.paused_partitions);
+                self->u.Consumer.paused_partitions = NULL;
+        }
 }
 
 static int Consumer_clear(Handle *self) {
@@ -97,10 +101,87 @@ static int Consumer_traverse(Handle *self, visitproc visit, void *arg) {
                 Py_VISIT(self->u.Consumer.on_lost);
         if (self->u.Consumer.on_commit)
                 Py_VISIT(self->u.Consumer.on_commit);
+        if (self->u.Consumer.paused_partitions)
+                Py_VISIT(self->u.Consumer.paused_partitions);
 
         Handle_traverse(self, visit, arg);
 
         return 0;
+}
+
+
+/**
+ * @brief Build a (topic, partition) tuple key for Consumer.paused_partitions.
+ */
+static PyObject *Consumer_paused_key(const char *topic, int32_t partition) {
+        PyObject *topic_obj = cfl_PyUnistr_FromStringSafe(topic);
+        PyObject *part_obj;
+        PyObject *key;
+
+        if (!topic_obj)
+                return NULL;
+
+        part_obj = PyLong_FromLong((long)partition);
+        if (!part_obj) {
+                Py_DECREF(topic_obj);
+                return NULL;
+        }
+
+        key = PyTuple_Pack(2, topic_obj, part_obj);
+        Py_DECREF(topic_obj);
+        Py_DECREF(part_obj);
+        return key;
+}
+
+/**
+ * @brief Add or remove partitions from Consumer.paused_partitions.
+ *
+ * When check_err is non-zero, only entries with err ==
+ * RD_KAFKA_RESP_ERR_NO_ERROR are applied (used after rd_kafka_pause_partitions
+ * / rd_kafka_resume_partitions).
+ */
+static int
+Consumer_paused_update(Handle *self,
+                       const rd_kafka_topic_partition_list_t *c_parts,
+                       int add,
+                       int check_err) {
+        int i;
+
+        if (!self->u.Consumer.paused_partitions || !c_parts)
+                return 0;
+
+        for (i = 0; i < c_parts->cnt; i++) {
+                const rd_kafka_topic_partition_t *rktpar = &c_parts->elems[i];
+                PyObject *key;
+                int rc;
+
+                if (check_err && rktpar->err != RD_KAFKA_RESP_ERR_NO_ERROR)
+                        continue;
+
+                key = Consumer_paused_key(rktpar->topic, rktpar->partition);
+                if (!key)
+                        return -1;
+
+                if (add)
+                        rc = PySet_Add(self->u.Consumer.paused_partitions, key);
+                else
+                        rc = PySet_Discard(self->u.Consumer.paused_partitions,
+                                           key);
+
+                Py_DECREF(key);
+                if (rc < 0)
+                        return -1;
+        }
+
+        return 0;
+}
+
+/**
+ * @brief Clear all tracked paused partitions on the consumer.
+ */
+static void Consumer_paused_clear(Handle *self) {
+        if (self->u.Consumer.paused_partitions)
+                PySet_Clear(self->u.Consumer.paused_partitions);
 }
 
 
@@ -903,12 +984,19 @@ Consumer_pause(Handle *self, PyObject *args, PyObject *kwargs) {
                 goto done;
 
         err = rd_kafka_pause_partitions(self->rk, c_parts);
-        rd_kafka_topic_partition_list_destroy(c_parts);
         if (err) {
+                rd_kafka_topic_partition_list_destroy(c_parts);
                 cfl_PyErr_Format(err, "Failed to pause partitions: %s",
                                  rd_kafka_err2str(err));
                 goto done;
         }
+
+        if (Consumer_paused_update(self, c_parts, 1, 1) < 0) {
+                rd_kafka_topic_partition_list_destroy(c_parts);
+                goto done;
+        }
+
+        rd_kafka_topic_partition_list_destroy(c_parts);
 
         Py_INCREF(Py_None);
         result = Py_None;
@@ -943,17 +1031,114 @@ Consumer_resume(Handle *self, PyObject *args, PyObject *kwargs) {
                 goto done;
 
         err = rd_kafka_resume_partitions(self->rk, c_parts);
-        rd_kafka_topic_partition_list_destroy(c_parts);
         if (err) {
+                rd_kafka_topic_partition_list_destroy(c_parts);
                 cfl_PyErr_Format(err, "Failed to resume partitions: %s",
                                  rd_kafka_err2str(err));
                 goto done;
         }
 
+        if (Consumer_paused_update(self, c_parts, 0, 1) < 0) {
+                rd_kafka_topic_partition_list_destroy(c_parts);
+                goto done;
+        }
+
+        rd_kafka_topic_partition_list_destroy(c_parts);
+
         Py_INCREF(Py_None);
         result = Py_None;
 
 done:
+        Handle_serialize_exit(self);
+        return result;
+}
+
+
+static PyObject *Consumer_paused(Handle *self, PyObject *ignore) {
+        PyObject *result                         = NULL;
+        PyObject *list                           = NULL;
+        rd_kafka_topic_partition_list_t *c_parts = NULL;
+        rd_kafka_resp_err_t err;
+        int i;
+
+        if (!Handle_serialize_enter(self))
+                return NULL;
+
+        if (!self->rk) {
+                PyErr_SetString(PyExc_RuntimeError, ERR_MSG_CONSUMER_CLOSED);
+                goto done;
+        }
+
+        list = PyList_New(0);
+        if (!list)
+                goto done;
+
+        if (!self->u.Consumer.paused_partitions ||
+            PySet_GET_SIZE(self->u.Consumer.paused_partitions) == 0) {
+                result = list;
+                list   = NULL;
+                goto done;
+        }
+
+        /*
+         * librdkafka preserves per-partition pause state across unassignment,
+         * reassignment, and unsubscription, so paused_partitions tracks
+         * pause()/resume() calls while paused() intersects with the current
+         * assignment.
+         */
+        err = rd_kafka_assignment(self->rk, &c_parts);
+        if (err) {
+                cfl_PyErr_Format(err, "Failed to get assignment: %s",
+                                 rd_kafka_err2str(err));
+                goto done;
+        }
+
+        for (i = 0; i < c_parts->cnt; i++) {
+                const rd_kafka_topic_partition_t *rktpar = &c_parts->elems[i];
+                PyObject *key;
+                PyObject *topic_obj;
+                PyObject *tp;
+                int rc;
+
+                key = Consumer_paused_key(rktpar->topic, rktpar->partition);
+                if (!key)
+                        goto done;
+
+                rc = PySet_Contains(self->u.Consumer.paused_partitions, key);
+                if (rc < 0) {
+                        Py_DECREF(key);
+                        goto done;
+                }
+                if (rc == 0) {
+                        Py_DECREF(key);
+                        continue;
+                }
+
+                topic_obj = PyTuple_GET_ITEM(key, 0);
+                tp        = PyObject_CallFunction(
+                    (PyObject *)&TopicPartitionType, "Oi", topic_obj,
+                    (int)rktpar->partition);
+                Py_DECREF(key);
+                if (!tp)
+                        goto done;
+
+                if (PyList_Append(list, tp) < 0) {
+                        Py_DECREF(tp);
+                        goto done;
+                }
+                Py_DECREF(tp);
+        }
+
+        if (PyList_Sort(list) < 0)
+                goto done;
+
+        result = list;
+        list   = NULL;
+
+done:
+        if (c_parts)
+                rd_kafka_topic_partition_list_destroy(c_parts);
+        Py_XDECREF(list);
         Handle_serialize_exit(self);
         return result;
 }
@@ -1418,8 +1603,12 @@ static PyObject *Consumer_close(Handle *self, PyObject *ignore) {
         rd_kafka_destroy(self->rk);
         self->rk = NULL;
 
-        if (!CallState_end(self, &cs))
+        if (!CallState_end(self, &cs)) {
+                Consumer_paused_clear(self);
                 goto done;
+        }
+
+        Consumer_paused_clear(self);
 
         Py_INCREF(Py_None);
         result = Py_None;
@@ -1750,6 +1939,23 @@ static PyMethodDef Consumer_methods[] = {
      "  :rtype: None\n"
      "  :raises: KafkaException\n"
      "\n"},
+    {"paused", (PyCFunction)Consumer_paused, METH_NOARGS,
+     ".. py:function:: paused()\n"
+     "\n"
+     "  Return the currently assigned partitions that are paused.\n"
+     "\n"
+     "  librdkafka preserves a partition's paused state across unassignment,\n"
+     "  reassignment, and unsubscription until :py:meth:`resume` is called.\n"
+     "  Because librdkafka does not expose a public API to query pause state\n"
+     "  directly, this method tracks :py:meth:`pause` and :py:meth:`resume`\n"
+     "  calls on this consumer intersected with its current\n"
+     "  :py:meth:`assignment`.\n"
+     "\n"
+     "  :returns: List of currently assigned paused topic+partitions.\n"
+     "  :rtype: list(TopicPartition)\n"
+     "  :raises: KafkaException\n"
+     "  :raises: RuntimeError if called on a closed consumer\n"
+     "\n"},
     {"resume", (PyCFunction)Consumer_resume, METH_VARARGS | METH_KEYWORDS,
      ".. py:function:: resume(partitions)\n"
      "\n"
@@ -1986,6 +2192,10 @@ static int Consumer_init(PyObject *selfobj, PyObject *args, PyObject *kwargs) {
         }
 
         self->type = RD_KAFKA_CONSUMER;
+
+        self->u.Consumer.paused_partitions = PySet_New(NULL);
+        if (!self->u.Consumer.paused_partitions)
+                return -1;
 
         if (!(conf = common_conf_setup(RD_KAFKA_CONSUMER, self, args, kwargs)))
                 return -1; /* Exception raised by ..conf_setup() */
