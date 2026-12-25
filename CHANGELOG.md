@@ -2,6 +2,11 @@
 
 ## v2.17.0-RC2
 
+### Deprecations
+- `Producer.list_topics()` is deprecated and now emits a `DeprecationWarning`. Use
+  `AdminClient.list_topics()` instead, which returns the same `ClusterMetadata`
+  (#756). `Consumer.list_topics()` and `AdminClient.list_topics()` are unchanged.
+
 ### Enhancements
 
 - Drop Python 3.9 support. Python 3.9 reached end of life in October 2025
