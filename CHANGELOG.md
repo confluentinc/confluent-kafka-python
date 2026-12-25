@@ -5,6 +5,8 @@
 ### Enhancements
 
 - Drop Python 3.9 support. Python 3.9 reached end of life in October 2025
+- Add `musllinux_1_2` wheels for Python 3.10–3.15 and free-threaded 3.14 and 3.15 on
+  Linux x86-64 and ARM64, using the Alpine libraries from `librdkafka.redist` (#520).
 
 ### Fixes
 - Fix a slowdown of `AvroSerializer` and `AvroDeserializer` (#2255): they expanded the
