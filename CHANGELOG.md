@@ -7,6 +7,10 @@
 - Drop Python 3.9 support. Python 3.9 reached end of life in October 2025
 
 ### Fixes
+- Fix `TopicPartition.metadata` reading past the end of committed metadata that has no
+  NUL terminator, as stored by clients such as kafka-python or the Java client. Reading
+  such offsets (`Consumer.committed()`, `AdminClient.list_consumer_group_offsets()`)
+  returned trailing heap bytes, raised `UnicodeDecodeError`, or crashed with SIGSEGV (#2430).
 - Fix a slowdown of `AvroSerializer` and `AvroDeserializer` (#2255): they expanded the
   schema with `fastavro.expand_schema` and walked it for inline tags on every message.
   Both results are now cached per schema, and the deserializer only computes them when
