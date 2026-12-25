@@ -52,6 +52,11 @@
   could be built from source: the `google-re2<1.1.20251105` pin, kept for Python 3.9
   wheels, excluded the first google-re2 release with Python 3.14 wheels. It now
   applies to Python 3.9 only.
+- Fix `AdminClient.alter_user_scram_credentials()` reusing the salt of an earlier
+  upsertion of the same batch for an upsertion that passes no salt: the C extension
+  keeps the salt pointer across loop iterations, so the credential was created with
+  another user's salt instead of the random salt librdkafka generates when no salt
+  is given.
 
 ## v2.16.2
 
