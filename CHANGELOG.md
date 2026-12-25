@@ -5,6 +5,10 @@
 ### Enhancements
 
 - Drop Python 3.9 support. Python 3.9 reached end of life in October 2025
+- The Schema Registry client now honors the `Retry-After` header on retriable responses,
+  waiting the requested time (plus up to 10% jitter, capped by `retries.max.wait.ms`)
+  instead of its backoff. The new `SchemaRegistryError.retry_after` exposes the
+  requested wait in seconds.
 
 ### Fixes
 - Fix a slowdown of `AvroSerializer` and `AvroDeserializer` (#2255): they expanded the
