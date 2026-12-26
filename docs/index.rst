@@ -1229,11 +1229,14 @@ addition to the properties dictated by the underlying librdkafka C library:
 
 * ``oauth_cb(config_str)``: Callback for retrieving OAuth Bearer token.
   Function argument ``config_str`` is a str from config: ``sasl.oauthbearer.config``.
-  Return value of this callback is expected to be ``(token_str, expiry_time)`` tuple
+  Return value of this callback is expected to be a ``(token_str, expiry_time[, principal[, extensions]])`` tuple
   where ``expiry_time`` is the time in seconds since the epoch as a floating point number.
+  The optional ``principal`` is the Kafka principal name as a str (it may be empty), and the optional
+  ``extensions`` is a dict of SASL extensions with str keys and values, for example
+  ``{'logicalCluster': 'lkc-abc123', 'identityPoolId': 'pool-abc1'}`` for Confluent Cloud identity pools.
   This callback is useful only when ``sasl.mechanisms=OAUTHBEARER`` is set and
   is served to get the initial token before a successful broker connection can be made.
-  The callback is asynchronously triggered by the background thread to maintain token validity.``.
+  The callback is asynchronously triggered by the background thread to maintain token validity.
 
 * ``on_delivery(kafka.KafkaError, kafka.Message)`` (**Producer**): value is a Python function reference
   that is called once for each produced message to indicate the final
