@@ -248,31 +248,232 @@ static rd_kafka_resp_err_t Producer_produce0(Handle *self,
 #endif
 
 
-static PyObject *
-Producer_produce(Handle *self, PyObject *args, PyObject *kwargs) {
-        const char *topic, *value = NULL, *key = NULL;
-        Py_ssize_t value_len = 0, key_len = 0;
-        int partition     = RD_KAFKA_PARTITION_UA;
-        PyObject *headers = NULL, *dr_cb = NULL, *dr_cb2 = NULL;
-        long long timestamp = 0;
+/** Producer.produce() arguments, in positional order. */
+enum {
+        PRODUCE_ARG_TOPIC,
+        PRODUCE_ARG_VALUE,
+        PRODUCE_ARG_KEY,
+        PRODUCE_ARG_PARTITION,
+        PRODUCE_ARG_CALLBACK,
+        PRODUCE_ARG_ON_DELIVERY, /* Alias */
+        PRODUCE_ARG_TIMESTAMP,
+        PRODUCE_ARG_HEADERS,
+        PRODUCE_ARG__CNT
+};
+
+static char *Producer_produce_kws[] = {"topic",     "value",    "key",
+                                       "partition", "callback", "on_delivery",
+                                       "timestamp", "headers",  NULL};
+
+/** Interned Producer_produce_kws, set once at module init. */
+static PyObject *Producer_produce_kw_objs[PRODUCE_ARG__CNT];
+
+/** Parsed Producer.produce() arguments: all pointers are borrowed from the
+ *  caller's argument objects. */
+struct Producer_produce_args {
+        const char *topic;
+        const char *value;
+        Py_ssize_t value_len;
+        const char *key;
+        Py_ssize_t key_len;
+        int partition;
+        PyObject *dr_cb;
+        PyObject *dr_cb2;
+        long long timestamp;
+        PyObject *headers;
+};
+
+/**
+ * @brief Intern the produce() keywords.
+ *
+ * @returns 0 on success, -1 if an exception was raised.
+ */
+int Producer_produce_init(void) {
+        int i;
+
+        for (i = 0; i < PRODUCE_ARG__CNT; i++) {
+                if (!Producer_produce_kw_objs[i] &&
+                    !(Producer_produce_kw_objs[i] =
+                          PyUnicode_InternFromString(Producer_produce_kws[i])))
+                        return -1;
+        }
+        return 0;
+}
+
+/**
+ * @brief Parse any produce() call, and raise for invalid ones.
+ *
+ * @returns 1 on success, 0 if an exception was raised.
+ */
+static int Producer_produce_parse_generic(PyObject *const *args,
+                                          Py_ssize_t nargs,
+                                          PyObject *kwnames,
+                                          struct Producer_produce_args *a) {
+        Py_ssize_t i, nkw        = kwnames ? PyTuple_GET_SIZE(kwnames) : 0;
+        PyObject *tuple, *kwargs = NULL;
+        int ok = 0;
+
+        memset(a, 0, sizeof(*a));
+        a->partition = RD_KAFKA_PARTITION_UA;
+
+        if (!(tuple = PyTuple_New(nargs)))
+                return 0;
+        for (i = 0; i < nargs; i++) {
+                Py_INCREF(args[i]);
+                PyTuple_SET_ITEM(tuple, i, args[i]);
+        }
+
+        if (nkw > 0) {
+                if (!(kwargs = PyDict_New()))
+                        goto done;
+                for (i = 0; i < nkw; i++) {
+                        if (PyDict_SetItem(kwargs, PyTuple_GET_ITEM(kwnames, i),
+                                           args[nargs + i]) == -1)
+                                goto done;
+                }
+        }
+
+        ok = PyArg_ParseTupleAndKeywords(
+            tuple, kwargs, "s|z#z#iOOLO", Producer_produce_kws, &a->topic,
+            &a->value, &a->value_len, &a->key, &a->key_len, &a->partition,
+            &a->dr_cb, &a->dr_cb2, &a->timestamp, &a->headers);
+
+done:
+        Py_XDECREF(kwargs);
+        Py_DECREF(tuple);
+        return ok;
+}
+
+/**
+ * @brief Borrow the data of a str, bytes or None object.
+ *
+ * @returns 1 on success, 0 (no exception set) if the object needs the generic
+ *          parser.
+ */
+static int
+Producer_produce_get_data(PyObject *o, const char **datap, Py_ssize_t *lenp) {
+        if (!o || o == Py_None)
+                return 1;
+
+        if (PyBytes_Check(o)) {
+                *datap = PyBytes_AS_STRING(o);
+                *lenp  = PyBytes_GET_SIZE(o);
+                return 1;
+        }
+
+        if (PyUnicode_Check(o)) {
+                if ((*datap = PyUnicode_AsUTF8AndSize(o, lenp)))
+                        return 1;
+                PyErr_Clear();
+        }
+
+        return 0;
+}
+
+/**
+ * @brief Parse the common produce() calls without building an argument tuple
+ *        and dict.
+ *
+ * @returns 1 on success, 0 (no exception set) if the call needs the generic
+ *          parser: unusual argument types, and everything that is an error.
+ */
+static int Producer_produce_parse_fast(PyObject *const *args,
+                                       Py_ssize_t nargs,
+                                       PyObject *kwnames,
+                                       struct Producer_produce_args *a) {
+        PyObject *v[PRODUCE_ARG__CNT] = {NULL};
+        Py_ssize_t i, topic_len, nkw = kwnames ? PyTuple_GET_SIZE(kwnames) : 0;
+
+        if (nargs > PRODUCE_ARG__CNT)
+                return 0;
+
+        for (i = 0; i < nargs; i++)
+                v[i] = args[i];
+
+        for (i = 0; i < nkw; i++) {
+                PyObject *kw = PyTuple_GET_ITEM(kwnames, i);
+                int j;
+
+                /* Keywords written in a call are interned strings: compare
+                 * by identity, others take the generic parser. */
+                for (j = 0; j < PRODUCE_ARG__CNT; j++)
+                        if (kw == Producer_produce_kw_objs[j])
+                                break;
+                if (j == PRODUCE_ARG__CNT || v[j])
+                        return 0;
+                v[j] = args[nargs + i];
+        }
+
+        memset(a, 0, sizeof(*a));
+        a->partition = RD_KAFKA_PARTITION_UA;
+
+        if (!v[PRODUCE_ARG_TOPIC] || !PyUnicode_Check(v[PRODUCE_ARG_TOPIC]))
+                return 0;
+        if (!(a->topic =
+                  PyUnicode_AsUTF8AndSize(v[PRODUCE_ARG_TOPIC], &topic_len))) {
+                PyErr_Clear();
+                return 0;
+        }
+        if (strlen(a->topic) != (size_t)topic_len)
+                return 0; /* Embedded null character */
+
+        if (!Producer_produce_get_data(v[PRODUCE_ARG_VALUE], &a->value,
+                                       &a->value_len) ||
+            !Producer_produce_get_data(v[PRODUCE_ARG_KEY], &a->key,
+                                       &a->key_len))
+                return 0;
+
+        if (v[PRODUCE_ARG_PARTITION]) {
+                long partition;
+                int overflow;
+
+                if (!PyLong_CheckExact(v[PRODUCE_ARG_PARTITION]))
+                        return 0;
+                partition = PyLong_AsLongAndOverflow(v[PRODUCE_ARG_PARTITION],
+                                                     &overflow);
+                if (overflow || partition < INT_MIN || partition > INT_MAX)
+                        return 0;
+                a->partition = (int)partition;
+        }
+
+        if (v[PRODUCE_ARG_TIMESTAMP]) {
+                int overflow;
+
+                if (!PyLong_CheckExact(v[PRODUCE_ARG_TIMESTAMP]))
+                        return 0;
+                a->timestamp = PyLong_AsLongLongAndOverflow(
+                    v[PRODUCE_ARG_TIMESTAMP], &overflow);
+                if (overflow)
+                        return 0;
+        }
+
+        a->dr_cb   = v[PRODUCE_ARG_CALLBACK];
+        a->dr_cb2  = v[PRODUCE_ARG_ON_DELIVERY];
+        a->headers = v[PRODUCE_ARG_HEADERS];
+        return 1;
+}
+
+static PyObject *Producer_produce(Handle *self,
+                                  PyObject *const *args,
+                                  Py_ssize_t nargs,
+                                  PyObject *kwnames) {
+        struct Producer_produce_args a;
+        PyObject *headers, *dr_cb;
         rd_kafka_resp_err_t err;
         struct Producer_msgstate *msgstate;
 #ifdef RD_KAFKA_V_HEADERS
         rd_kafka_headers_t *rd_headers = NULL;
 #endif
 
-        static char *kws[] = {"topic",     "value",       "key", "partition",
-                              "callback",  "on_delivery", /* Alias */
-                              "timestamp", "headers",     NULL};
-
-        if (!PyArg_ParseTupleAndKeywords(args, kwargs, "s|z#z#iOOLO", kws,
-                                         &topic, &value, &value_len, &key,
-                                         &key_len, &partition, &dr_cb, &dr_cb2,
-                                         &timestamp, &headers))
+        if (!Producer_produce_parse_fast(args, nargs, kwnames, &a) &&
+            !Producer_produce_parse_generic(args, nargs, kwnames, &a))
                 return NULL;
 
+        headers = a.headers;
+        dr_cb   = a.dr_cb;
+
 #if !HAVE_PRODUCEV
-        if (timestamp) {
+        if (a.timestamp) {
                 PyErr_Format(PyExc_NotImplementedError,
                              "Producer timestamps require "
                              "confluent-kafka-python built for librdkafka "
@@ -301,8 +502,8 @@ Producer_produce(Handle *self, PyObject *args, PyObject *kwargs) {
 #endif
 
 
-        if (dr_cb2 && !dr_cb) /* Alias */
-                dr_cb = dr_cb2;
+        if (a.dr_cb2 && !dr_cb) /* Alias */
+                dr_cb = a.dr_cb2;
 
         if (!dr_cb || dr_cb == Py_None)
                 dr_cb = self->u.Producer.default_dr_cb;
@@ -321,16 +522,17 @@ Producer_produce(Handle *self, PyObject *args, PyObject *kwargs) {
 
         /* Produce message */
 #if HAVE_PRODUCEV
-        err = Producer_producev(self, topic, partition, value, value_len, key,
-                                key_len, msgstate, timestamp
+        err =
+            Producer_producev(self, a.topic, a.partition, a.value, a.value_len,
+                              a.key, a.key_len, msgstate, a.timestamp
 #ifdef RD_KAFKA_V_HEADERS
-                                ,
-                                rd_headers
+                              ,
+                              rd_headers
 #endif
-        );
+            );
 #else
-        err = Producer_produce0(self, topic, partition, value, value_len, key,
-                                key_len, msgstate);
+        err = Producer_produce0(self, a.topic, a.partition, a.value,
+                                a.value_len, a.key, a.key_len, msgstate);
 #endif
 
         Handle_rk_use_end(self);
@@ -1241,7 +1443,8 @@ static PyObject *Producer_exit(Handle *self, PyObject *args) {
 
 
 static PyMethodDef Producer_methods[] = {
-    {"produce", (PyCFunction)Producer_produce, METH_VARARGS | METH_KEYWORDS,
+    {"produce", (PyCFunction)(void (*)(void))Producer_produce,
+     METH_FASTCALL | METH_KEYWORDS,
      ".. py:function:: produce(topic, [value], [key], [partition], "
      "[on_delivery], [timestamp], [headers])\n"
      "\n"

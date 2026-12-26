@@ -5,6 +5,9 @@
 ### Enhancements
 
 - Drop Python 3.9 support. Python 3.9 reached end of life in October 2025
+- Reduce the overhead of `Producer.produce()` calls with keyword arguments: the common
+  argument types are now parsed without building an argument tuple and dict. Accepted
+  arguments and errors are unchanged (#2485).
 
 ### Fixes
 - Fix a slowdown of `AvroSerializer` and `AvroDeserializer` (#2255): they expanded the
