@@ -7,6 +7,9 @@
 - Drop Python 3.9 support. Python 3.9 reached end of life in October 2025
 
 ### Fixes
+- Refuse NAT64-embedded and IPv4-translated non-public addresses, as well as
+  multicast and site-local addresses, in JSON Schema `$ref` retrieval, while
+  still allowing NAT64-embedded public addresses.
 - Fix a slowdown of `AvroSerializer` and `AvroDeserializer` (#2255): they expanded the
   schema with `fastavro.expand_schema` and walked it for inline tags on every message.
   Both results are now cached per schema, and the deserializer only computes them when
@@ -75,9 +78,9 @@ for a complete list of changes, enhancements, fixes and upgrade considerations.
 
 ### Fixes
 
-- Refuse NAT64-embedded and IPv4-translated non-public addresses, as well as
-  multicast and site-local addresses, in JSON Schema `$ref` retrieval, while
-  still allowing NAT64-embedded public addresses.
+ 
+   
+   
 
 - Require `certifi>=2026.10.19` for the Schema Registry client. When
   `ssl.ca.location` is not set (and the `SSL_CERT_FILE` and `SSL_CERT_DIR`
@@ -149,9 +152,9 @@ v2.16.0 is a feature release with the following features, fixes and enhancements
 
 ### Fixes
 
-- Refuse NAT64-embedded and IPv4-translated non-public addresses, as well as
-  multicast and site-local addresses, in JSON Schema `$ref` retrieval, while
-  still allowing NAT64-embedded public addresses.
+ 
+   
+   
 
 - Raise `SerializationError` for Unicode encoding and decoding failures in string serializers.
 - Fix concurrency safety issues in `Producer`, `Consumer`, `AdminClient`, and
