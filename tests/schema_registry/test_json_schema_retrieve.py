@@ -33,6 +33,13 @@ from confluent_kafka.schema_registry.common import json_schema
         "http://10.0.0.5/schema",
         "http://[::1]/schema",
         "http://[::ffff:127.0.0.1]/schema",
+        "http://[64:ff9b::a9fe:a9fe]/latest/meta-data/",
+        "http://[64:ff9b::7f00:1]/schema",
+        "http://[64:ff9b::a00:5]/schema",
+        "http://[::ffff:0:a9fe:a9fe]/latest/meta-data/",
+        "http://[fec0::1]/schema",
+        "http://[ff02::1]/schema",
+        "http://224.0.0.1/schema",
         "http://100.64.0.1/schema",
         "file:///etc/passwd",
         "gopher://127.0.0.1/x",
@@ -43,6 +50,14 @@ def test_retrieve_via_httpx_refuses_non_public(uri):
         with pytest.raises(ValueError):
             json_schema._retrieve_via_httpx(uri)
         get.assert_not_called()
+
+
+def test_retrieve_via_httpx_allows_public_nat64_embedded_host():
+    response = mock.Mock()
+    response.json.return_value = {"type": "object"}
+    with mock.patch.object(json_schema.httpx, "get", return_value=response) as get:
+        assert json_schema._retrieve_via_httpx("http://[64:ff9b::5db8:d822]/schema.json") == {"type": "object"}
+    get.assert_called_once()
 
 
 def test_retrieve_via_httpx_allows_public_host():
