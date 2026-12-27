@@ -77,6 +77,7 @@ for a complete list of changes, enhancements, fixes and upgrade considerations.
 ## v2.16.1
 
 ### Fixes
+
 - Require `certifi>=2026.10.19` for the Schema Registry client. When
   `ssl.ca.location` is not set (and the `SSL_CERT_FILE` and `SSL_CERT_DIR`
   environment variables are not set), the client verifies Schema Registry
@@ -146,6 +147,7 @@ v2.16.0 is a feature release with the following features, fixes and enhancements
 - Add Variant, Decimal, and Timestamp CEL functions (#2332)
 
 ### Fixes
+
 - Raise `SerializationError` for Unicode encoding and decoding failures in string serializers.
 - Fix concurrency safety issues in `Producer`, `Consumer`, `AdminClient`, and
   `Message` classes (#2347)
