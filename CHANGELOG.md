@@ -7,6 +7,15 @@
 - Drop Python 3.9 support. Python 3.9 reached end of life in October 2025
 
 ### Fixes
+- The Schema Registry serdes no longer skip a rule because a record carries a
+  `__rule.name` header naming it. That header is written by the DLQ action so a
+  record replayed from a dead-letter queue does not fail the same rule twice, but
+  it is an ordinary record header, so any producer could set it and have the rule
+  it names skipped for that record, including a CONDITION rule guarding the data
+  contract or an `ENCRYPT` rule, in clients with no DLQ action configured at all.
+  Honouring the header is now part of the DLQ action's own configuration, through
+  the new `dlq.replay` property, and is off by default; set `dlq.replay=true` on
+  the `DlqAction` to replay DLQ records.
 - Fix a slowdown of `AvroSerializer` and `AvroDeserializer` (#2255): they expanded the
   schema with `fastavro.expand_schema` and walked it for inline tags on every message.
   Both results are now cached per schema, and the deserializer only computes them when

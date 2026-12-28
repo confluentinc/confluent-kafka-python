@@ -29,6 +29,7 @@ from confluent_kafka.schema_registry import (
 )
 from confluent_kafka.schema_registry.common.schema_registry_client import RulePhase
 from confluent_kafka.schema_registry.common.serde import (
+    DLQ_ACTION_TYPE,
     DLQ_RULE_NAME_HEADER,
     STRATEGY_TYPE_MAP,
     ErrorAction,
@@ -757,6 +758,8 @@ class AsyncBaseSerde(object):
         headers = ctx.ser_ctx.headers if ctx.ser_ctx is not None else None
         if not headers or rule.name is None:
             return False
+        if not self._is_dlq_replay_enabled():
+            return False
         value: Any = None
         if isinstance(headers, dict):
             value = headers.get(DLQ_RULE_NAME_HEADER)
@@ -773,6 +776,15 @@ class AsyncBaseSerde(object):
             except UnicodeDecodeError:
                 return False
         return value == rule.name
+
+    def _is_dlq_replay_enabled(self) -> bool:
+        # The marker read by _is_dlq_replay is a record header, so it is written by
+        # whoever produced the record, not only by this client's DLQ action. Replay
+        # is therefore part of the DLQ action's own configuration (dlq.replay) and
+        # off until it is registered and turned on; otherwise naming a rule in a
+        # header would be enough to turn that rule off for a record.
+        action = self._rule_registry.get_action(DLQ_ACTION_TYPE)
+        return getattr(action, 'replay', False) is True
 
     def _run_action(
         self,

@@ -72,6 +72,7 @@ def test_dlq_read_failure_and_replay(kafka_cluster):
         {
             'dlq.topic': dlq_topic,
             'dlq.auto.flush': True,
+            'dlq.replay': True,
             'bootstrap.servers': client_conf['bootstrap.servers'],
         }
     )

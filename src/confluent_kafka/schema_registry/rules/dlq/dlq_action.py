@@ -24,6 +24,7 @@ from confluent_kafka import Producer
 from confluent_kafka.schema_registry.rule_registry import RuleRegistry
 from confluent_kafka.schema_registry.schema_registry_client import Rule, RuleKind
 from confluent_kafka.schema_registry.serde import (
+    DLQ_ACTION_TYPE,
     DLQ_HEADER_PREFIX,
     DLQ_RULE_EXCEPTION_HEADER,
     DLQ_RULE_MODE_HEADER,
@@ -105,6 +106,10 @@ class DlqAction(RuleAction):
     - ``dlq.topic``: DLQ topic (a per-rule ``dlq.topic`` parameter overrides it)
     - ``dlq.auto.flush``: flush after every send
     - ``dlq.redact.rule.types``: rule types whose tagged fields are redacted
+    - ``dlq.replay``: honour the ``__rule.name`` header of a consumed record and
+      skip the rule it names, for replaying DLQ records. Off by default: the
+      header is a record header like any other, so with it on, a producer can
+      name a rule and have this client skip it for that record.
     - ``producer``: pre-built producer; any other key is passed to librdkafka
 
     With the global registry the DLQ is best-effort (a per-serde close does not
@@ -114,10 +119,11 @@ class DlqAction(RuleAction):
     copy, so the caller's object is not mutated.
     """
 
-    TYPE = "DLQ"
+    TYPE = DLQ_ACTION_TYPE
 
     DLQ_TOPIC = "dlq.topic"
     DLQ_AUTO_FLUSH = "dlq.auto.flush"
+    DLQ_REPLAY = "dlq.replay"
     DLQ_REDACT_RULE_TYPES = "dlq.redact.rule.types"
     DLQ_REDACT_RULE_TYPES_DEFAULT = "ENCRYPT,ENCRYPT_PAYLOAD"
     PRODUCER = "producer"  # for testing
@@ -134,12 +140,18 @@ class DlqAction(RuleAction):
         self._lock = threading.Lock()
         self._topic: Optional[str] = None
         self._auto_flush = False
+        self._replay = False
         self._redact_rule_types: List[str] = []
         self._producer: Optional[Producer] = None
         self._parse_conf()
 
     def type(self) -> str:
         return self.TYPE
+
+    @property
+    def replay(self) -> bool:
+        """Whether the ``__rule.name`` header of a consumed record is honoured (``dlq.replay``)."""
+        return self._replay
 
     def configure(self, client_conf: dict, rule_conf: dict):
         # Shared across serdes: hold the lock while mutating _conf so a concurrent
@@ -158,6 +170,9 @@ class DlqAction(RuleAction):
         auto_flush = self._conf.get(self.DLQ_AUTO_FLUSH)
         if auto_flush is not None:
             self._auto_flush = str(auto_flush).lower() == 'true'
+        replay = self._conf.get(self.DLQ_REPLAY)
+        if replay is not None:
+            self._replay = str(replay).lower() == 'true'
         redact_rule_types = self._conf.get(self.DLQ_REDACT_RULE_TYPES)
         if redact_rule_types is None:
             redact_rule_types = self.DLQ_REDACT_RULE_TYPES_DEFAULT

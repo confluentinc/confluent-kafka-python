@@ -25,6 +25,7 @@ from confluent_kafka.schema_registry._sync.serde import BaseSerde
 from confluent_kafka.schema_registry.common.avro import get_inline_tags
 from confluent_kafka.schema_registry.common.avro import transform as avro_transform
 from confluent_kafka.schema_registry.common.schema_registry_client import Metadata, MetadataTags
+from confluent_kafka.schema_registry.rule_registry import RuleRegistry
 from confluent_kafka.schema_registry.rules.dlq.dlq_action import DlqAction, FieldRedactionExecutor
 from confluent_kafka.schema_registry.schema_registry_client import Rule, RuleKind, RuleMode, RuleParams, Schema
 from confluent_kafka.schema_registry.serde import RuleContext
@@ -319,26 +320,63 @@ def test_redact_fields_fail_open():
     assert b'"hi"' in producer.records[0][2]
 
 
+class ReplaySerde:
+    """Stand-in for a serde, carrying only the rule registry _is_dlq_replay reads."""
+
+    _is_dlq_replay = BaseSerde._is_dlq_replay
+    _is_dlq_replay_enabled = BaseSerde._is_dlq_replay_enabled
+
+    def __init__(self, action=None):
+        self._rule_registry = RuleRegistry()
+        if action is not None:
+            self._rule_registry.register_action(action)
+
+
 def test_is_dlq_replay():
-    is_dlq_replay = BaseSerde._is_dlq_replay
+    is_dlq_replay = ReplaySerde(DlqAction({'dlq.topic': 'dlq', 'dlq.replay': True}))._is_dlq_replay
     rule = _make_rule(name='my-rule')
 
     def ctx_with(headers):
         return _make_ctx(rule=rule, ser_ctx=SerializationContext(_TOPIC, MessageField.VALUE, headers))
 
-    assert is_dlq_replay(None, ctx_with(None), rule) is False
-    assert is_dlq_replay(None, ctx_with([]), rule) is False
-    assert is_dlq_replay(None, ctx_with([('__rule.name', b'my-rule')]), rule) is True
-    assert is_dlq_replay(None, ctx_with([('__rule.name', 'my-rule')]), rule) is True
-    assert is_dlq_replay(None, ctx_with([('__rule.name', b'other')]), rule) is False
-    assert is_dlq_replay(None, ctx_with([('other', b'my-rule')]), rule) is False
+    assert is_dlq_replay(ctx_with(None), rule) is False
+    assert is_dlq_replay(ctx_with([]), rule) is False
+    assert is_dlq_replay(ctx_with([('__rule.name', b'my-rule')]), rule) is True
+    assert is_dlq_replay(ctx_with([('__rule.name', 'my-rule')]), rule) is True
+    assert is_dlq_replay(ctx_with([('__rule.name', b'other')]), rule) is False
+    assert is_dlq_replay(ctx_with([('other', b'my-rule')]), rule) is False
     # last occurrence wins when a header key repeats
-    assert is_dlq_replay(None, ctx_with([('__rule.name', b'other'), ('__rule.name', b'my-rule')]), rule) is True
-    assert is_dlq_replay(None, ctx_with([('__rule.name', b'my-rule'), ('__rule.name', b'other')]), rule) is False
-    assert is_dlq_replay(None, ctx_with({'__rule.name': b'my-rule'}), rule) is True
-    assert is_dlq_replay(None, ctx_with({'__rule.name': None}), rule) is False
+    assert is_dlq_replay(ctx_with([('__rule.name', b'other'), ('__rule.name', b'my-rule')]), rule) is True
+    assert is_dlq_replay(ctx_with([('__rule.name', b'my-rule'), ('__rule.name', b'other')]), rule) is False
+    assert is_dlq_replay(ctx_with({'__rule.name': b'my-rule'}), rule) is True
+    assert is_dlq_replay(ctx_with({'__rule.name': None}), rule) is False
     # undecodable header values do not match
-    assert is_dlq_replay(None, ctx_with([('__rule.name', b'\xff\xfe')]), rule) is False
+    assert is_dlq_replay(ctx_with([('__rule.name', b'\xff\xfe')]), rule) is False
 
     nameless = _make_rule(name=None)
-    assert is_dlq_replay(None, ctx_with([('__rule.name', b'my-rule')]), nameless) is False
+    assert is_dlq_replay(ctx_with([('__rule.name', b'my-rule')]), nameless) is False
+
+
+def test_is_dlq_replay_needs_dlq_replay_conf():
+    rule = _make_rule(name='my-rule')
+    ctx = _make_ctx(
+        rule=rule,
+        ser_ctx=SerializationContext(_TOPIC, MessageField.VALUE, [('__rule.name', b'my-rule')]),
+    )
+
+    # the header alone does not skip the rule: no DLQ action is registered, so the
+    # record cannot have come from a DLQ of this client
+    assert ReplaySerde()._is_dlq_replay(ctx, rule) is False
+    # registered, but replay not asked for
+    assert ReplaySerde(DlqAction({'dlq.topic': 'dlq'}))._is_dlq_replay(ctx, rule) is False
+    assert ReplaySerde(DlqAction({'dlq.topic': 'dlq', 'dlq.replay': False}))._is_dlq_replay(ctx, rule) is False
+    assert ReplaySerde(DlqAction({'dlq.topic': 'dlq', 'dlq.replay': 'false'}))._is_dlq_replay(ctx, rule) is False
+    assert ReplaySerde(DlqAction({'dlq.topic': 'dlq', 'dlq.replay': True}))._is_dlq_replay(ctx, rule) is True
+    assert ReplaySerde(DlqAction({'dlq.topic': 'dlq', 'dlq.replay': 'true'}))._is_dlq_replay(ctx, rule) is True
+
+
+def test_dlq_replay_from_rule_conf():
+    action = DlqAction({'dlq.topic': 'dlq'})
+    assert action.replay is False
+    action.configure({}, {'dlq.replay': 'true'})
+    assert action.replay is True
