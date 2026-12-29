@@ -7,6 +7,14 @@
 - Drop Python 3.9 support. Python 3.9 reached end of life in October 2025
 
 ### Fixes
+- The Variant reader now checks a node's offsets before following them. The offsets of an
+  object or array say where each child starts, and the last one is the size of the data
+  section, but nothing in the encoding stopped several of them from naming the same child.
+  A value whose offsets did that was a DAG rather than a tree and expanded exponentially in
+  its own length: 142 bytes of nested arrays rendered 40 MB of JSON in 87 seconds through
+  `Variant.to_json()`, and each further level multiplied both by another 25. Each child is
+  now bounded by the child above it, so such a value raises `VariantError` and a walk of a
+  well-formed one reaches at most one node per byte.
 - Fix a slowdown of `AvroSerializer` and `AvroDeserializer` (#2255): they expanded the
   schema with `fastavro.expand_schema` and walked it for inline tags on every message.
   Both results are now cached per schema, and the deserializer only computes them when
