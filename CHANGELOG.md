@@ -52,6 +52,11 @@
   could be built from source: the `google-re2<1.1.20251105` pin, kept for Python 3.9
   wheels, excluded the first google-re2 release with Python 3.14 wheels. It now
   applies to Python 3.9 only.
+- Fix the CEL functions `isUri` and `isUriRef` rejecting valid values. `isUri` now
+  accepts an empty path (`https://example.com`) and URIs without an authority
+  (`mailto:a@example.com`, `urn:isbn:0451450523`). Any `scheme:rest` string made of
+  valid URI characters is therefore a URI, including `localhost:8080`. `isUriRef` now
+  accepts a fragment on a relative reference (`page#top`).
 
 ## v2.16.2
 
