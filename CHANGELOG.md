@@ -7,6 +7,10 @@
 - Drop Python 3.9 support. Python 3.9 reached end of life in October 2025
 
 ### Fixes
+- Pin JSON Schema `$ref` retrieval to the address validated by the SSRF guard, so a
+  DNS rebinding answer cannot redirect the fetch to a non-public address after the
+  guard has run. Proxy environment variables are ignored for this fetch, since a
+  proxy would resolve the host again outside the guard.
 - Fix a slowdown of `AvroSerializer` and `AvroDeserializer` (#2255): they expanded the
   schema with `fastavro.expand_schema` and walked it for inline tags on every message.
   Both results are now cached per schema, and the deserializer only computes them when

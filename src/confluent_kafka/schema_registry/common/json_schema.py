@@ -4,7 +4,7 @@ import logging
 import socket
 from io import BytesIO
 from typing import Any, List, Optional, Set, Tuple, Union
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import referencing
 from jsonschema import ValidationError, validate
@@ -131,6 +131,13 @@ def _is_blocked_ip(ip) -> bool:
 
 
 def _guard_external_uri(uri: str):
+    """Resolve ``uri`` once and refuse it if any answer is non-public.
+
+    Returns the split URI and the validated addresses. The caller must
+    connect to one of these addresses instead of resolving the host again:
+    a second resolution is a DNS rebinding window, where the guard sees a
+    public address and the HTTP client is then handed a private one.
+    """
     parts = urlsplit(uri)
     if parts.scheme not in ('http', 'https'):
         raise ValueError("Refusing to retrieve schema from non-HTTP(S) URI: {}".format(uri))
@@ -141,15 +148,54 @@ def _guard_external_uri(uri: str):
         infos = socket.getaddrinfo(host, parts.port or (443 if parts.scheme == 'https' else 80))
     except socket.gaierror as ex:
         raise ValueError("Could not resolve schema URI host {}: {}".format(host, ex)) from ex
+    addresses = []
     for info in infos:
-        if _is_blocked_ip(ipaddress.ip_address(info[4][0])):
+        ip = ipaddress.ip_address(info[4][0])
+        if _is_blocked_ip(ip):
             raise ValueError("Refusing to retrieve schema from non-public address: {}".format(uri))
+        if ip not in addresses:
+            addresses.append(ip)
+    if not addresses:
+        raise ValueError("Could not resolve schema URI host {}".format(host))
+    return parts, addresses
 
 
 def _retrieve_via_httpx(uri: str):
-    _guard_external_uri(uri)
-    response = httpx.get(uri, follow_redirects=False)
-    return Resource.from_contents(response.json(), default_specification=DEFAULT_SPEC)
+    parts, addresses = _guard_external_uri(uri)
+    host = parts.hostname
+    # Pin the connection to a validated address. The original host is kept
+    # in the Host header and as the TLS server name, so virtual hosting and
+    # certificate verification still use the name from the URI. Proxy
+    # environment variables are ignored: a proxy would resolve the host
+    # again, outside the guard.
+    host_header = "[{}]".format(host) if ":" in host else host
+    if parts.port is not None:
+        host_header += ":{}".format(parts.port)
+    userinfo = ""
+    if parts.username:
+        userinfo = parts.username
+        if parts.password:
+            userinfo += ":" + parts.password
+        userinfo += "@"
+    last_error = None
+    # trust_env is a Client option in both httpx and httpx2.
+    with httpx.Client(follow_redirects=False, trust_env=False) as client:
+        for ip in addresses:
+            pinned_host = "[{}]".format(ip) if ip.version == 6 else str(ip)
+            netloc = userinfo + pinned_host
+            if parts.port is not None:
+                netloc += ":{}".format(parts.port)
+            pinned_uri = urlunsplit((parts.scheme, netloc, parts.path, parts.query, ""))
+            try:
+                response = client.get(
+                    pinned_uri,
+                    headers={"Host": host_header},
+                    extensions={"sni_hostname": host},
+                )
+                return Resource.from_contents(response.json(), default_specification=DEFAULT_SPEC)
+            except Exception as ex:
+                last_error = ex
+    raise last_error
 
 
 def transform(
