@@ -16,7 +16,7 @@
 # limitations under the License.
 #
 """
-Prefer httpx2 (httpx's maintained successor, Python >= 3.10), falling back to
+Prefer httpx2 (httpx's maintained successor), falling back to
 httpx. Import httpx from here so we use whichever Authlib uses, avoiding its
 deprecation warning and a redundant second dependency.
 """
