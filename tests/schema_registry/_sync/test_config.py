@@ -101,6 +101,29 @@ def test_config_auth_url():
     )
 
 
+@pytest.mark.asyncio
+def test_config_auth_url_credentials_not_sent_in_url():
+    conf = {'url': 'http://' + TEST_USERNAME + ":" + TEST_USER_PASSWORD + '@SchemaRegistry:65534'}
+    test_client = SchemaRegistryClient(conf)
+    assert test_client._rest_client.base_urls == [TEST_URL]
+
+    mock_response = Response(200, json={'subject': 'test'})
+    test_client._rest_client.session.request = Mock(return_value=mock_response)
+    test_client._rest_client.send_request('/subjects', method='GET')
+    called_url = test_client._rest_client.session.request.call_args.kwargs['url']
+    assert called_url == TEST_URL + '/subjects'
+    assert (
+        test_client._rest_client.session.auth._auth_header == BasicAuth(TEST_USERNAME, TEST_USER_PASSWORD)._auth_header
+    )
+
+
+def test_config_auth_url_username_only():
+    conf = {'url': 'http://' + TEST_USERNAME + '@SchemaRegistry:65534'}
+    test_client = SchemaRegistryClient(conf)
+    assert test_client._rest_client.base_urls == [TEST_URL]
+    assert test_client._rest_client.session.auth._auth_header == BasicAuth(TEST_USERNAME, '')._auth_header
+
+
 def test_config_auth_url_and_userinfo():
     conf = {
         'url': 'http://' + TEST_USERNAME + ":" + TEST_USER_PASSWORD + '@SchemaRegistry:65534',

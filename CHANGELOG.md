@@ -58,6 +58,12 @@
   could be built from source: the `google-re2<1.1.20251105` pin, kept for Python 3.9
   wheels, excluded the first google-re2 release with Python 3.14 wheels. It now
   applies to Python 3.9 only.
+- The Schema Registry client no longer leaves the credentials of a `url` such as
+  `https://user:password@registry.example.com` in the urls it requests. They were
+  extracted into the `Authorization` header but also kept in every request url, where
+  httpx writes them to its `HTTP Request:` log line and hands them to the caller on
+  `request.url` of each response and transport exception. A url that carries only a
+  username now also yields basic auth credentials.
 
 ## v2.16.2
 

@@ -19,6 +19,7 @@ from collections import defaultdict
 from enum import Enum
 from threading import Lock
 from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar, cast
+from urllib.parse import urlsplit, urlunsplit
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
@@ -34,6 +35,7 @@ __all__ = [
     'is_success',
     'is_retriable',
     'full_jitter',
+    '_strip_userinfo',
     'normalize_identity_pool',
     '_StaticFieldProvider',
     '_AsyncStaticFieldProvider',
@@ -90,6 +92,14 @@ def is_retriable(status_code: int) -> bool:
 def full_jitter(base_delay_ms: int, max_delay_ms: int, retries_attempted: int) -> float:
     no_jitter_delay = base_delay_ms * (2.0**retries_attempted)
     return random.random() * min(no_jitter_delay, max_delay_ms)
+
+
+def _strip_userinfo(url: str) -> str:
+    """The url without its userinfo, or the url itself when it carries none."""
+    parsed = urlsplit(url)
+    if '@' not in parsed.netloc:
+        return url
+    return urlunsplit(parsed._replace(netloc=parsed.netloc.rpartition('@')[2]))
 
 
 class _SchemaCache(object):
