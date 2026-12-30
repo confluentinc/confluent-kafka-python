@@ -335,6 +335,46 @@ def test_truncated_decimal_scale_raises_variant_error():
             prim(code).get_decimal()
 
 
+def test_aliased_element_offsets_are_rejected():
+    # Every offset in each level points at the one node on the level below, so the value is a
+    # DAG rather than a tree and 142 bytes of it render 25**5 nodes. Measured before this was
+    # checked: 40 MB of JSON in 87 s, with each further level multiplying both by another 25.
+    leaf = bytes([(1 << 2) | vu.SHORT_STR]) + b"x"
+    level = bytes([vu.ARRAY, 25]) + bytes(26)
+    with pytest.raises(VariantError, match="overlapping value offsets"):
+        Variant(level * 5 + leaf, EMPTY_META).to_json()
+
+
+def test_repeated_field_offsets_are_rejected():
+    # The object form of the same thing: two fields, one child.
+    meta = b"\x01\x02\x00\x01\x02ab"  # offset_size 1, keys "a" and "b"
+    value = bytes([vu.OBJECT, 2, 0, 1, 0, 0, 1]) + bytes([(1 << 2) | vu.SHORT_STR]) + b"x"
+    with pytest.raises(VariantError, match="overlapping value offsets"):
+        Variant(value, meta).to_json()
+
+
+def test_data_section_past_the_container_is_rejected():
+    # The trailing offset is the size of the data section, and claims more than there is.
+    value = bytes([vu.ARRAY, 1, 0, 9]) + bytes([(1 << 2) | vu.SHORT_STR]) + b"x"
+    with pytest.raises(VariantError, match="extends past its container"):
+        Variant(value, EMPTY_META).to_json()
+
+
+def test_string_past_its_element_extent_is_rejected():
+    # The string's length fits the buffer but not the extent its parent's offsets gave it, so
+    # reading it would hand back bytes belonging to whatever follows.
+    text = bytes([vu.LONG_STR << 2]) + (6).to_bytes(4, "little") + b"secret"
+    value = bytes([vu.ARRAY, 2, 0, 1, 6, 0]) + text
+    with pytest.raises(VariantError, match="index out of bounds"):
+        Variant(value, EMPTY_META).to_json()
+
+
+def test_nested_value_still_reads_after_the_offset_checks():
+    built = vu.parse_json('{"a":[1,{"b":"x"}],"c":"yz"}')
+    assert built.to_json() == '{"a":[1,{"b":"x"}],"c":"yz"}'
+    assert built.get_field_by_key("a").get_element_at_index(1).get_field_by_key("b").get_string() == "x"
+
+
 def test_parse_json_malformed_raises():
     with pytest.raises(ValueError):
         vu.parse_json("{not json")

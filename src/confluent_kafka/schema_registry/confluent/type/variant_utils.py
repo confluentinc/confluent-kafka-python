@@ -341,10 +341,14 @@ class Variant:
 
     _BINARY_SEARCH_THRESHOLD = 32
 
-    def __init__(self, value: bytes, metadata: bytes, pos: int = 0):
+    def __init__(self, value: bytes, metadata: bytes, pos: int = 0, end: Optional[int] = None):
         self.value = bytes(value)
         self.metadata = bytes(metadata)
         self.pos = pos
+        # Where this node's own bytes stop. A sub-variant gets the extent its parent's offsets
+        # gave it; a root gets the whole buffer, since the buffer is all there is to bound it by.
+        self.end = len(self.value) if end is None else end
+        self._extents: Optional[Dict[int, int]] = None
         _check_index(0, len(self.metadata))
         if (self.metadata[0] & VERSION_MASK) != VERSION:
             raise VariantError("unsupported variant metadata version: %d" % (self.metadata[0] & VERSION_MASK))
@@ -525,7 +529,7 @@ class Variant:
             raise VariantError("variant is not binary")
         length = _read_long(self.value, self.pos + 1, U32_SIZE, signed=False)
         start = self.pos + 1 + U32_SIZE
-        _check_index(start + length - 1, len(self.value))
+        _check_index(start + length - 1, self.end)
         return bytes(self.value[start : start + length])
 
     def get_uuid(self) -> uuid_mod.UUID:
@@ -547,10 +551,55 @@ class Variant:
             start = self.pos + 1 + U32_SIZE
         else:
             raise VariantError("variant is not a string")
-        _check_index(start + length - 1, len(self.value))
+        _check_index(start + length - 1, self.end)
         return self.value[start : start + length].decode("utf-8")
 
     # -- object / array navigation -----------------------------------------
+
+    def _offset_extents(self, num_fields: int, offset_size: int, offset_start: int, data_start: int) -> Dict[int, int]:
+        """Where each child of this node stops, keyed by where it starts. Validated once.
+
+        A node's offset array holds one entry per child plus a trailing one that is the size of
+        the whole data section. The children are laid out back to back in that section, so a
+        child runs from its own offset to the next offset above it - for an array that is the
+        following entry, while an object's entries are ordered by field id rather than by
+        position, so the successor has to be found by sorting them.
+
+        This reader took the offsets as it found them. Nothing in the encoding stops several of
+        them, in one node or in different nodes, from naming the same child, and then a value is
+        a DAG rather than a tree and expands exponentially in its own length: measured here, a
+        142-byte nest of arrays with 25 offsets per level all aimed at the level below rendered
+        40 MB of JSON in 87 s, each further level multiplying both by another 25. A writer emits
+        them distinct, since no variant value is shorter than its one-byte header, and within the
+        extent the enclosing node gave this one. Held to that, a node's children are disjoint and
+        nested inside it, so walking a value reaches at most one node per byte of it.
+
+        The metadata dictionary's offsets already get the ordering half of this in
+        :func:`_get_metadata_key`; these are the value's.
+        """
+        if self._extents is None:
+            offsets = [
+                _read_long(self.value, offset_start + offset_size * idx, offset_size, signed=False)
+                for idx in range(num_fields + 1)
+            ]
+            if data_start + offsets[num_fields] > self.end:
+                raise VariantError("malformed variant: value extends past its container")
+            ordered = sorted(offsets)
+            if ordered[num_fields] != offsets[num_fields]:
+                raise VariantError("malformed variant: value offset past the data section")
+            for idx in range(num_fields):
+                if ordered[idx] >= ordered[idx + 1]:
+                    raise VariantError("malformed variant: overlapping value offsets")
+            self._extents = {ordered[idx]: data_start + ordered[idx + 1] for idx in range(num_fields)}
+        return self._extents
+
+    def _child_at(self, num_fields: int, offset_size: int, offset_start: int, data_start: int, idx: int) -> "Variant":
+        """The field/element at ``idx``, bounded by where the child above it starts."""
+        if idx < 0 or idx >= num_fields:
+            raise VariantError("malformed variant: index out of bounds")
+        extents = self._offset_extents(num_fields, offset_size, offset_start, data_start)
+        offset = _read_long(self.value, offset_start + offset_size * idx, offset_size, signed=False)
+        return Variant(self.value, self.metadata, data_start + offset, extents[offset])
 
     def _object_info(self) -> Tuple[int, int, int, int, int, int]:
         _check_index(self.pos, len(self.value))
@@ -565,6 +614,7 @@ class Variant:
         id_start = self.pos + 1 + size_bytes
         offset_start = id_start + num_fields * id_size
         data_start = offset_start + (num_fields + 1) * offset_size
+        self._offset_extents(num_fields, offset_size, offset_start, data_start)
         return num_fields, id_size, offset_size, id_start, offset_start, data_start
 
     def _array_info(self) -> Tuple[int, int, int, int]:
@@ -578,6 +628,7 @@ class Variant:
         offset_size = (type_info & 0x3) + 1
         offset_start = self.pos + 1 + size_bytes
         data_start = offset_start + (num_fields + 1) * offset_size
+        self._offset_extents(num_fields, offset_size, offset_start, data_start)
         return num_fields, offset_size, offset_start, data_start
 
     def num_object_fields(self) -> int:
@@ -585,12 +636,6 @@ class Variant:
 
     def num_array_elements(self) -> int:
         return self._array_info()[0]
-
-    def _field_id_and_offset(self, idx: int) -> Tuple[int, int]:
-        num_fields, id_size, offset_size, id_start, offset_start, data_start = self._object_info()
-        key_id = _read_long(self.value, id_start + id_size * idx, id_size, signed=False)
-        offset = _read_long(self.value, offset_start + offset_size * idx, offset_size, signed=False)
-        return key_id, data_start + offset
 
     def get_field_by_key(self, key: str) -> Optional["Variant"]:
         """Returns the object field with the given key, or ``None`` if absent. Linear scan
@@ -600,8 +645,7 @@ class Variant:
             for i in range(num_fields):
                 key_id = _read_long(self.value, id_start + id_size * i, id_size, signed=False)
                 if _get_metadata_key(self.metadata, key_id) == key:
-                    offset = _read_long(self.value, offset_start + offset_size * i, offset_size, signed=False)
-                    return Variant(self.value, self.metadata, data_start + offset)
+                    return self._child_at(num_fields, offset_size, offset_start, data_start, i)
             return None
         low, high = 0, num_fields - 1
         while low <= high:
@@ -613,22 +657,22 @@ class Variant:
             elif mid_key > key:
                 high = mid - 1
             else:
-                offset = _read_long(self.value, offset_start + offset_size * mid, offset_size, signed=False)
-                return Variant(self.value, self.metadata, data_start + offset)
+                return self._child_at(num_fields, offset_size, offset_start, data_start, mid)
         return None
 
     def get_field_at_index(self, idx: int) -> Tuple[str, "Variant"]:
         """Returns the (key, value) of the field at ``idx`` (fields are key-sorted)."""
-        key_id, value_pos = self._field_id_and_offset(idx)
-        return _get_metadata_key(self.metadata, key_id), Variant(self.value, self.metadata, value_pos)
+        num_fields, id_size, offset_size, id_start, offset_start, data_start = self._object_info()
+        child = self._child_at(num_fields, offset_size, offset_start, data_start, idx)
+        key_id = _read_long(self.value, id_start + id_size * idx, id_size, signed=False)
+        return _get_metadata_key(self.metadata, key_id), child
 
     def get_element_at_index(self, index: int) -> Optional["Variant"]:
         """Returns the array element at ``index``, or ``None`` if out of bounds."""
         num_fields, offset_size, offset_start, data_start = self._array_info()
         if index < 0 or index >= num_fields:
             return None
-        offset = _read_long(self.value, offset_start + offset_size * index, offset_size, signed=False)
-        return Variant(self.value, self.metadata, data_start + offset)
+        return self._child_at(num_fields, offset_size, offset_start, data_start, index)
 
     # -- JSON ---------------------------------------------------------------
 
