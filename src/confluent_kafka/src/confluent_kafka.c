@@ -4367,6 +4367,8 @@ static PyObject *_init_cimpl(void) {
                 return NULL;
         if (PyType_Ready(&ProducerType) < 0)
                 return NULL;
+        if (Producer_produce_init() < 0)
+                return NULL;
         if (PyType_Ready(&ConsumerType) < 0)
                 return NULL;
         if (PyType_Ready(&ShareConsumerType) < 0)

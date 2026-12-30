@@ -746,6 +746,8 @@ PyObject *Message_topic(Message *self, PyObject *ignore);
 
 extern PyTypeObject ProducerType;
 
+int Producer_produce_init(void);
+
 static CFL_UNUSED CFL_INLINE int cfl_timeout_ms(double tmout) {
         if (tmout < 0)
                 return -1;
