@@ -140,11 +140,13 @@ def _cel_fail_rule(mode, on_failure, params=None):
     )
 
 
-def _register_dlq_action(topic=_DLQ_TOPIC):
+def _register_dlq_action(topic=_DLQ_TOPIC, replay=False):
     producer = RecordingProducer()
     conf = {'producer': producer}
     if topic is not None:
         conf['dlq.topic'] = topic
+    if replay:
+        conf['dlq.replay'] = True
     DlqAction.register(conf)
     return producer
 
@@ -255,7 +257,7 @@ async def test_avro_dlq_encryption_write_redaction_variant_object():
 
 async def test_avro_dlq_encryption_read_ciphertext_and_replay_skip():
     FieldEncryptionExecutor.register_with_clock(FakeClock())
-    producer = _register_dlq_action()
+    producer = _register_dlq_action(replay=True)
 
     conf = {'url': _BASE_URL}
     client = AsyncSchemaRegistryClient.new_client(conf)
@@ -498,6 +500,33 @@ async def test_avro_dlq_cel_condition_read():
     headers_dict = dict(headers)
     assert headers_dict[DlqAction.RULE_MODE] == b'READ'
     assert headers_dict[DlqAction.RULE_EXCEPTION] == b"Rule expr failed: message.stringField != 'hi'"
+
+
+async def test_avro_dlq_replay_header_needs_dlq_replay():
+    # __rule.name is an ordinary record header, so whoever produced the record set
+    # it. Until dlq.replay is on, the rule it names runs regardless.
+    producer = _register_dlq_action()
+
+    conf = {'url': _BASE_URL}
+    client = AsyncSchemaRegistryClient.new_client(conf)
+    ser_conf = {'auto.register.schemas': False, 'use.latest.version': True}
+    rule = _cel_fail_rule(RuleMode.READ, None)
+    await client.register_schema(_SUBJECT, Schema(json.dumps(_AVRO_SCHEMA), "AVRO", [], None, RuleSet(None, [rule])))
+
+    ser = await AsyncAvroSerializer(client, schema_str=None, conf=ser_conf)
+    obj_bytes = await ser(_avro_obj(), SerializationContext(_TOPIC, MessageField.VALUE))
+
+    named = [(DlqAction.RULE_NAME, b'test-cel')]
+    deser = await AsyncAvroDeserializer(client)
+    with pytest.raises(SerializationError):
+        await deser(obj_bytes, SerializationContext(_TOPIC, MessageField.VALUE, named))
+    assert producer.records == []
+
+    # with dlq.replay on, the same header skips the rule, which is how a record
+    # read back from the DLQ is replayed
+    _register_dlq_action(replay=True)
+    obj = await deser(obj_bytes, SerializationContext(_TOPIC, MessageField.VALUE, named))
+    assert obj['intField'] == 123
 
 
 async def test_avro_dlq_on_failure_from_override():

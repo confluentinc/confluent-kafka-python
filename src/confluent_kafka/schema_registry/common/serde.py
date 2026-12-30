@@ -55,6 +55,7 @@ __all__ = [
     'RuleAction',
     'ErrorAction',
     'NoneAction',
+    'DLQ_ACTION_TYPE',
     'DLQ_HEADER_PREFIX',
     'DLQ_RULE_NAME_HEADER',
     'DLQ_RULE_MODE_HEADER',
@@ -81,6 +82,9 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
+
+#: Rule action type of the dead-letter-queue action.
+DLQ_ACTION_TYPE = "DLQ"
 
 DLQ_HEADER_PREFIX = "__rule."
 DLQ_RULE_NAME_HEADER = DLQ_HEADER_PREFIX + "name"
