@@ -333,6 +333,10 @@ def _format_float(f: float) -> str:
 # ---------------------------------------------------------------------------
 
 
+_ObjectInfo = Tuple[int, int, int, int, int, int]
+_ArrayInfo = Tuple[int, int, int, int]
+
+
 class Variant:
     """A read-only view over a Variant (value + metadata) at a byte position. Navigation
     (``get_field_by_key`` / ``get_element_at_index``) returns a sub-``Variant`` sharing the
@@ -552,7 +556,7 @@ class Variant:
 
     # -- object / array navigation -----------------------------------------
 
-    def _object_info(self) -> Tuple[int, int, int, int, int, int]:
+    def _object_info(self) -> _ObjectInfo:
         _check_index(self.pos, len(self.value))
         basic_type, type_info = _get_type_info(self.value, self.pos)
         if basic_type != OBJECT:
@@ -567,7 +571,7 @@ class Variant:
         data_start = offset_start + (num_fields + 1) * offset_size
         return num_fields, id_size, offset_size, id_start, offset_start, data_start
 
-    def _array_info(self) -> Tuple[int, int, int, int]:
+    def _array_info(self) -> _ArrayInfo:
         _check_index(self.pos, len(self.value))
         basic_type, type_info = _get_type_info(self.value, self.pos)
         if basic_type != ARRAY:
@@ -585,12 +589,6 @@ class Variant:
 
     def num_array_elements(self) -> int:
         return self._array_info()[0]
-
-    def _field_id_and_offset(self, idx: int) -> Tuple[int, int]:
-        num_fields, id_size, offset_size, id_start, offset_start, data_start = self._object_info()
-        key_id = _read_long(self.value, id_start + id_size * idx, id_size, signed=False)
-        offset = _read_long(self.value, offset_start + offset_size * idx, offset_size, signed=False)
-        return key_id, data_start + offset
 
     def get_field_by_key(self, key: str) -> Optional["Variant"]:
         """Returns the object field with the given key, or ``None`` if absent. Linear scan
@@ -619,12 +617,20 @@ class Variant:
 
     def get_field_at_index(self, idx: int) -> Tuple[str, "Variant"]:
         """Returns the (key, value) of the field at ``idx`` (fields are key-sorted)."""
-        key_id, value_pos = self._field_id_and_offset(idx)
-        return _get_metadata_key(self.metadata, key_id), Variant(self.value, self.metadata, value_pos)
+        return self._field_at_index(idx, self._object_info())
+
+    def _field_at_index(self, idx: int, info: _ObjectInfo) -> Tuple[str, "Variant"]:
+        _, id_size, offset_size, id_start, offset_start, data_start = info
+        key_id = _read_long(self.value, id_start + id_size * idx, id_size, signed=False)
+        offset = _read_long(self.value, offset_start + offset_size * idx, offset_size, signed=False)
+        return _get_metadata_key(self.metadata, key_id), Variant(self.value, self.metadata, data_start + offset)
 
     def get_element_at_index(self, index: int) -> Optional["Variant"]:
         """Returns the array element at ``index``, or ``None`` if out of bounds."""
-        num_fields, offset_size, offset_start, data_start = self._array_info()
+        return self._element_at_index(index, self._array_info())
+
+    def _element_at_index(self, index: int, info: _ArrayInfo) -> Optional["Variant"]:
+        num_fields, offset_size, offset_start, data_start = info
         if index < 0 or index >= num_fields:
             return None
         offset = _read_long(self.value, offset_start + offset_size * index, offset_size, signed=False)
@@ -637,14 +643,16 @@ class Variant:
         t = self.get_type()
         if t == VariantType.OBJECT:
             parts = []
-            for i in range(self.num_object_fields()):
-                key, child = self.get_field_at_index(i)
+            object_info = self._object_info()
+            for i in range(object_info[0]):
+                key, child = self._field_at_index(i, object_info)
                 parts.append(json.dumps(key, ensure_ascii=False) + ":" + child.to_json())
             return "{" + ",".join(parts) + "}"
         if t == VariantType.ARRAY:
             parts = []
-            for i in range(self.num_array_elements()):
-                element = self.get_element_at_index(i)
+            array_info = self._array_info()
+            for i in range(array_info[0]):
+                element = self._element_at_index(i, array_info)
                 if element is None:
                     raise VariantError("array element count exceeds the encoded elements")
                 parts.append(element.to_json())
