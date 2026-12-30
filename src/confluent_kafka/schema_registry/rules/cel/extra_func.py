@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import re
 import typing
 import uuid
 from email.utils import parseaddr
@@ -23,6 +24,11 @@ import celpy
 from celpy import celtypes
 
 from confluent_kafka.schema_registry.rules.cel import string_format
+
+# The characters RFC 3986 allows in a URI reference, with at most one "#".
+# urlparse does not check them.
+_URI_CHAR = r"(?:[A-Za-z0-9\-._~:/?\[\]@!$&'()*+,;=]|%[0-9A-Fa-f]{2})"
+_URI_CHARS = re.compile(f"{_URI_CHAR}*(?:#{_URI_CHAR}*)?")
 
 
 def _validate_hostname(host):
@@ -147,9 +153,15 @@ def is_uri(string: celtypes.Value) -> celpy.Result:
         msg = "invalid argument, expected string"
         raise celpy.CELEvalError(msg)
     url = urlparse.urlparse(string)
-    if not all([url.scheme, url.netloc, url.path]):
+    if all([url.scheme, url.netloc, url.path]):
+        # Always accepted, whatever characters it has.
+        return celtypes.BoolType(True)
+    if not url.scheme or not _URI_CHARS.fullmatch(string):
         return celtypes.BoolType(False)
-    return celtypes.BoolType(True)
+    # RFC 3986 section 3: the authority is optional and the path may be empty.
+    # Unlike the RFC, reject an empty authority with no path, as in "https://".
+    has_authority = string.startswith("//", len(url.scheme) + 1)
+    return celtypes.BoolType(bool(url.netloc or url.path or not has_authority))
 
 
 def is_uri_ref(string: celtypes.Value) -> celpy.Result:
@@ -157,9 +169,11 @@ def is_uri_ref(string: celtypes.Value) -> celpy.Result:
         msg = "invalid argument, expected string"
         raise celpy.CELEvalError(msg)
     url = urlparse.urlparse(string)
-    if not all([url.scheme, url.path]) and url.fragment:
-        return celtypes.BoolType(False)
-    return celtypes.BoolType(True)
+    if not url.fragment or all([url.scheme, url.path]):
+        # Always accepted, whatever characters it has.
+        return celtypes.BoolType(True)
+    # RFC 3986 section 4: a relative reference may have a fragment too.
+    return celtypes.BoolType(bool(_URI_CHARS.fullmatch(string)))
 
 
 def is_hostname(string: celtypes.Value) -> celpy.Result:
