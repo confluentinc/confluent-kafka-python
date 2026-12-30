@@ -29,3 +29,6 @@ if (!(Test-Path -Path "c:\msys64\usr\bin\bash.exe")) {
 # Update packages
 echo "Updating msys2 packages"
 c:\msys64\usr\bin\bash -lc "pacman --noconfirm -Syuu --overwrite '*'"
+# A core update (msys2-runtime, pacman) ends the first pass early, so run it
+# again to update the remaining packages.
+c:\msys64\usr\bin\bash -lc "pacman --noconfirm -Syuu --overwrite '*'"
