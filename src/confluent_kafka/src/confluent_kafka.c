@@ -2229,26 +2229,54 @@ PyObject *c_headers_to_py(rd_kafka_headers_t *headers) {
 
         header_size = rd_kafka_header_cnt(headers);
         header_list = PyList_New(header_size);
+        if (!header_list)
+                return NULL;
 
         while (!rd_kafka_header_get_all(headers, idx++, &header_key,
                                         &header_value, &header_value_size)) {
                 /* Create one (key, value) tuple for each header */
                 PyObject *header_tuple = PyTuple_New(2);
-                PyTuple_SetItem(header_tuple, 0,
-                                cfl_PyUnistr(_FromString(header_key)));
+                PyObject *key_obj;
+                PyObject *value_obj;
+
+                if (!header_tuple)
+                        goto err;
+
+                /* A record header key is a length-prefixed byte string on the
+                 * wire, so a producer can put any bytes in it. Decode it with
+                 * the replacing decoder, like the Java client does, rather
+                 * than the strict cfl_PyUnistr(_FromString()): that returns
+                 * NULL on a non-UTF-8 key, and PyTuple_SetItem() accepts the
+                 * NULL, leaving the caller a tuple with an empty slot and an
+                 * exception set behind a successful return. */
+                key_obj = cfl_PyUnistr_FromStringSafe(header_key);
+                if (!key_obj) {
+                        Py_DECREF(header_tuple);
+                        goto err;
+                }
+                PyTuple_SetItem(header_tuple, 0, key_obj);
 
                 if (header_value) {
-                        PyTuple_SetItem(header_tuple, 1,
-                                        cfl_PyBin(_FromStringAndSize(
-                                            header_value, header_value_size)));
+                        value_obj = cfl_PyBin(_FromStringAndSize(
+                            header_value, header_value_size));
+                        if (!value_obj) {
+                                Py_DECREF(header_tuple);
+                                goto err;
+                        }
                 } else {
-                        Py_INCREF(Py_None);
-                        PyTuple_SetItem(header_tuple, 1, Py_None);
+                        value_obj = Py_None;
+                        Py_INCREF(value_obj);
                 }
+                PyTuple_SetItem(header_tuple, 1, value_obj);
+
                 PyList_SET_ITEM(header_list, idx - 1, header_tuple);
         }
 
         return header_list;
+
+err:
+        Py_DECREF(header_list);
+        return NULL;
 }
 #endif
 
