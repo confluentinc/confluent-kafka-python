@@ -49,6 +49,8 @@ from confluent_kafka.schema_registry.common.schema_registry_client import (
     SchemaVersion,
     ServerConfig,
     _AsyncStaticFieldProvider,
+    _retry_after_from,
+    _retry_delay,
     _SchemaCache,
     full_jitter,
     is_retriable,
@@ -544,13 +546,20 @@ class _AsyncRestClient(_AsyncBaseRestClient):
                     raise e
 
         if isinstance(response, Response):
+            retry_after = _retry_after_from(response.headers)
             try:
                 raise SchemaRegistryError(
-                    response.status_code, response.json().get('error_code'), response.json().get('message')
+                    response.status_code,
+                    response.json().get('error_code'),
+                    response.json().get('message'),
+                    retry_after=retry_after,
                 )
             except (ValueError, KeyError, AttributeError):
                 raise SchemaRegistryError(
-                    response.status_code, -1, "Unknown Schema Registry Error: " + str(response.content)
+                    response.status_code,
+                    -1,
+                    "Unknown Schema Registry Error: " + str(response.content),
+                    retry_after=retry_after,
                 )
         else:
             raise TypeError("Unexpected response of unsupported type: " + str(type(response)))
@@ -571,9 +580,10 @@ class _AsyncRestClient(_AsyncBaseRestClient):
         Retries (up to max.retries, with exponential backoff) are attempted on
         retriable HTTP status codes and on network-level errors
         (httpx.TransportError: DNS failures, connection refused/reset, timeouts,
-        etc.). The HTTP response is returned as-is, including error responses;
-        converting an unsuccessful status into a SchemaRegistryError is done by
-        the caller (send_request).
+        etc.). A retriable response's Retry-After header, if usable, replaces
+        the backoff, capped by retries.max.wait.ms. The HTTP response is
+        returned as-is, including error responses; converting an unsuccessful
+        status into a SchemaRegistryError is done by the caller (send_request).
 
         Args:
             base_url (str): Schema Registry base URL
@@ -621,7 +631,8 @@ class _AsyncRestClient(_AsyncBaseRestClient):
             if not is_retriable(response.status_code) or i >= self.max_retries:
                 return response
 
-            await asyncio.sleep(full_jitter(self.retries_wait_ms, self.retries_max_wait_ms, i) / 1000)
+            retry_after = _retry_after_from(response.headers)
+            await asyncio.sleep(_retry_delay(self.retries_wait_ms, self.retries_max_wait_ms, i, retry_after) / 1000)
         return response  # type: ignore[return-value]
 
     async def aclose(self) -> None:
@@ -700,6 +711,12 @@ class AsyncSchemaRegistryClient(object):
     | ``retries.wait.ms``          | int  | be less.                                        |
     |                              |      |                                                 |
     |                              |      | Defaults to 1000.                               |
+    +------------------------------+------+-------------------------------------------------+
+    |                              |      | Maximum time to wait for any retry, including   |
+    |                              |      | a longer wait requested by the server's         |
+    | ``retries.max.wait.ms``      | int  | Retry-After header.                             |
+    |                              |      |                                                 |
+    |                              |      | Defaults to 20000.                              |
     +------------------------------+------+-------------------------------------------------+
 
     Args:

@@ -753,3 +753,159 @@ async def test_send_request_exhausts_retries_on_network_error():
     with pytest.raises(httpx.ConnectError):
         await rest_client.send_request('subjects', method='GET')
     assert mock_request.call_count == 3
+
+
+# Retry-After in the retry loop. The sleep is patched and records each wait in seconds.
+
+RETRY_SLEEP = 'confluent_kafka.schema_registry._async.schema_registry_client.asyncio.sleep'
+RANDOM = 'confluent_kafka.schema_registry.common.schema_registry_client.random.random'
+SECOND_URL = 'http://SchemaRegistry2:65534'
+
+
+def _retry_after_rest_client(conf=None):
+    from confluent_kafka.schema_registry._async.schema_registry_client import _AsyncRestClient
+
+    return _AsyncRestClient({'url': TEST_URL, 'retries.wait.ms': 100, **(conf or {})})
+
+
+def _response(status, retry_after=None, **kwargs):
+    from confluent_kafka.schema_registry.common._httpx_compat import httpx
+
+    headers = {'Retry-After': retry_after} if retry_after is not None else {}
+    if 'content' not in kwargs:
+        kwargs['json'] = SUBJECTS if status < 300 else {'error_code': status * 100, 'message': f'HTTP {status}'}
+    return httpx.Response(status, headers=headers, request=httpx.Request('GET', TEST_URL), **kwargs)
+
+
+def _sleeps(sleep):
+    return [call.args[0] for call in sleep.call_args_list]
+
+
+@pytest.mark.parametrize('status', [408, 429, 500, 502, 503, 504])
+async def test_retry_after_replaces_backoff(status):
+    from unittest.mock import AsyncMock, patch
+
+    rest_client = _retry_after_rest_client()
+    rest_client.session.request = AsyncMock(side_effect=[_response(status, retry_after='1'), _response(200)])
+
+    with patch(RETRY_SLEEP, new_callable=AsyncMock) as sleep:
+        assert await rest_client.send_request('subjects', method='GET') == SUBJECTS
+
+    [delay] = _sleeps(sleep)
+    assert 1.0 <= delay <= 1.1
+
+
+async def test_retry_after_capped_by_retries_max_wait_ms():
+    from unittest.mock import AsyncMock, patch
+
+    rest_client = _retry_after_rest_client({'retries.max.wait.ms': 2000})
+    rest_client.session.request = AsyncMock(side_effect=[_response(429, retry_after='30'), _response(200)])
+
+    with patch(RETRY_SLEEP, new_callable=AsyncMock) as sleep:
+        await rest_client.send_request('subjects', method='GET')
+
+    [delay] = _sleeps(sleep)
+    assert 1.8 <= delay <= 2.0
+
+
+@pytest.mark.parametrize('retry_after', [None, '0', '-5', 'soon'])
+async def test_without_usable_retry_after_backoff_is_unchanged(retry_after):
+    from unittest.mock import AsyncMock, patch
+
+    rest_client = _retry_after_rest_client()
+    rest_client.session.request = AsyncMock(side_effect=[_response(503, retry_after=retry_after), _response(200)])
+
+    with patch(RETRY_SLEEP, new_callable=AsyncMock) as sleep, patch(RANDOM, return_value=0.5):
+        await rest_client.send_request('subjects', method='GET')
+
+    assert _sleeps(sleep) == [0.05]  # 0.5 * 100 ms
+
+
+async def test_retry_after_applies_only_to_its_own_response():
+    from unittest.mock import AsyncMock, patch
+
+    from confluent_kafka.schema_registry.common._httpx_compat import httpx
+
+    error = httpx.ConnectError('refused', request=httpx.Request('GET', TEST_URL))
+    rest_client = _retry_after_rest_client()
+    rest_client.session.request = AsyncMock(
+        side_effect=[_response(429, retry_after='1'), error, _response(503), _response(200)]
+    )
+
+    with patch(RETRY_SLEEP, new_callable=AsyncMock) as sleep, patch(RANDOM, return_value=0.5):
+        await rest_client.send_request('subjects', method='GET')
+
+    first, second, third = _sleeps(sleep)
+    assert 1.0 <= first <= 1.1
+    assert (second, third) == (0.1, 0.2)  # the usual backoff: 0.5 * 100 ms * 2^attempt
+
+
+async def test_retries_exhausted_error_carries_retry_after():
+    from unittest.mock import AsyncMock, patch
+
+    rest_client = _retry_after_rest_client({'max.retries': 2})
+    rest_client.session.request = AsyncMock(side_effect=[_response(429, retry_after='1')] * 3)
+
+    with patch(RETRY_SLEEP, new_callable=AsyncMock), pytest.raises(SchemaRegistryError) as e:
+        await rest_client.send_request('subjects', method='GET')
+
+    assert rest_client.session.request.call_count == 3
+    assert (e.value.http_status_code, e.value.retry_after) == (429, 1.0)
+
+
+async def test_non_retriable_status_is_not_retried_but_carries_retry_after():
+    from unittest.mock import AsyncMock, patch
+
+    rest_client = _retry_after_rest_client()
+    rest_client.session.request = AsyncMock(side_effect=[_response(404, retry_after='1')])
+
+    with patch(RETRY_SLEEP, new_callable=AsyncMock) as sleep, pytest.raises(SchemaRegistryError) as e:
+        await rest_client.send_request('schemas/ids/1', method='GET')
+
+    assert _sleeps(sleep) == []
+    assert e.value.retry_after == 1.0
+    assert str(e.value) == 'HTTP 404 (HTTP status code 404, SR code 40400)'
+
+
+async def test_error_without_retry_after_is_unchanged():
+    from unittest.mock import AsyncMock
+
+    rest_client = _retry_after_rest_client()
+    rest_client.session.request = AsyncMock(side_effect=[_response(404)])
+
+    with pytest.raises(SchemaRegistryError) as e:
+        await rest_client.send_request('schemas/ids/1', method='GET')
+
+    assert (e.value.http_status_code, e.value.error_code, e.value.error_message) == (404, 40400, 'HTTP 404')
+    assert e.value.retry_after is None
+
+
+async def test_error_with_unparseable_body_carries_retry_after():
+    from unittest.mock import AsyncMock
+
+    rest_client = _retry_after_rest_client({'max.retries': 0})
+    rest_client.session.request = AsyncMock(side_effect=[_response(503, retry_after='1', content=b'busy')])
+
+    with pytest.raises(SchemaRegistryError) as e:
+        await rest_client.send_request('subjects', method='GET')
+
+    assert (e.value.error_code, e.value.retry_after) == (-1, 1.0)
+
+
+async def test_retry_after_then_failover_to_next_url():
+    from unittest.mock import AsyncMock, patch
+
+    rest_client = _retry_after_rest_client({'url': f'{TEST_URL},{SECOND_URL}', 'max.retries': 1})
+
+    def respond(method, url, **kwargs):
+        return _response(429, retry_after='1') if url.startswith(TEST_URL) else _response(200)
+
+    rest_client.session.request = AsyncMock(side_effect=respond)
+
+    with patch(RETRY_SLEEP, new_callable=AsyncMock) as sleep:
+        assert await rest_client.send_request('subjects', method='GET') == SUBJECTS
+
+    urls = [call.kwargs['url'] for call in rest_client.session.request.call_args_list]
+    assert urls == [TEST_URL + '/subjects'] * 2 + [SECOND_URL + '/subjects']
+    [delay] = _sleeps(sleep)  # failover itself doesn't wait
+    assert 1.0 <= delay <= 1.1
