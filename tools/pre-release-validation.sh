@@ -24,10 +24,7 @@ echo ""
 # --- Extract versions from source files ---
 
 pyproject_version=$(python3 -c "
-try:
-    import tomllib
-except ImportError:
-    import tomli as tomllib
+import tomllib
 with open('pyproject.toml', 'rb') as f:
     print(tomllib.load(f)['project']['version'])
 ")
