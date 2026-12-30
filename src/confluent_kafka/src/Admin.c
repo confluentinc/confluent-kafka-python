@@ -4937,6 +4937,7 @@ static PyObject *Admin_c_TopicDescription_to_py(
         PyObject *kwargs                                       = NULL;
         PyObject *partitions                                   = NULL;
         PyObject *is_internal                                  = NULL;
+        PyObject *topic_id                                     = NULL;
         size_t c_authorized_operations_cnt                     = 0;
         size_t i                                               = 0;
         const rd_kafka_AclOperation_t *c_authorized_operations = NULL;
@@ -4957,7 +4958,11 @@ static PyObject *Admin_c_TopicDescription_to_py(
             rd_kafka_TopicDescription_name(c_topic_description));
 
         c_topic_id = rd_kafka_TopicDescription_topic_id(c_topic_description);
-        PyDict_SetItemString(kwargs, "topic_id", c_Uuid_to_py(c_topic_id));
+        topic_id   = c_Uuid_to_py(c_topic_id);
+        if (!topic_id)
+                goto err;
+        if (PyDict_SetItemString(kwargs, "topic_id", topic_id) == -1)
+                goto err;
 
         is_internal = PyBool_FromLong(
             rd_kafka_TopicDescription_is_internal(c_topic_description));
@@ -4993,6 +4998,7 @@ static PyObject *Admin_c_TopicDescription_to_py(
         Py_XDECREF(args);
         Py_XDECREF(kwargs);
         Py_XDECREF(is_internal);
+        Py_XDECREF(topic_id);
         Py_XDECREF(partitions);
         Py_XDECREF(TopicDescription_type);
         return topic_description;
@@ -5001,6 +5007,7 @@ err:
         Py_XDECREF(args);
         Py_XDECREF(kwargs);
         Py_XDECREF(is_internal);
+        Py_XDECREF(topic_id);
         Py_XDECREF(partitions);
         Py_XDECREF(TopicDescription_type);
         return NULL;

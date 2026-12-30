@@ -13,11 +13,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import gc
 import time
 
 import pytest
 
-from confluent_kafka import ConsumerGroupState, TopicCollection
+from confluent_kafka import ConsumerGroupState, TopicCollection, Uuid
 from confluent_kafka.admin import (
     AclBinding,
     AclBindingFilter,
@@ -167,6 +168,17 @@ def verify_describe_topics(admin_client, topic_name):
     assert len(desc.partitions[0].isr) == 1
 
 
+def verify_describe_topics_releases_topic_id(admin_client, topic_name):
+    def live_uuids():
+        gc.collect()
+        return sum(isinstance(obj, Uuid) for obj in gc.get_objects())
+
+    before = live_uuids()
+    for _ in range(10):
+        admin_client.describe_topics(TopicCollection([topic_name]))[topic_name].result(10)
+    assert live_uuids() <= before
+
+
 def verify_describe_groups(cluster, admin_client, topic):
 
     # Produce some messages
@@ -233,6 +245,7 @@ def test_describe_operations(sasl_cluster):
 
     # Verify Authorized Operations in Describe Topics
     verify_describe_topics(admin_client, our_topic)
+    verify_describe_topics_releases_topic_id(admin_client, our_topic)
 
     # Verify Authorized Operations in Describe Groups
     # Skip this test if using group protocol `consumer`
