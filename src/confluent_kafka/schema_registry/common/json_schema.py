@@ -123,11 +123,25 @@ class _ContextStringIO(BytesIO):
         return False
 
 
+_NAT64_WELL_KNOWN_PREFIX = ipaddress.ip_network("64:ff9b::/96")
+_IPV4_TRANSLATED_PREFIX = ipaddress.ip_network("::ffff:0:0:0/96")
+
+
+def _embedded_ipv4(ip):
+    if not isinstance(ip, ipaddress.IPv6Address):
+        return None
+    if ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    if ip in _NAT64_WELL_KNOWN_PREFIX or ip in _IPV4_TRANSLATED_PREFIX:
+        return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return None
+
+
 def _is_blocked_ip(ip) -> bool:
-    mapped = getattr(ip, 'ipv4_mapped', None)
-    if mapped is not None:
-        ip = mapped
-    return not ip.is_global
+    embedded = _embedded_ipv4(ip)
+    if embedded is not None:
+        ip = embedded
+    return ip.is_multicast or getattr(ip, "is_site_local", False) or not ip.is_global
 
 
 def _guard_external_uri(uri: str):
