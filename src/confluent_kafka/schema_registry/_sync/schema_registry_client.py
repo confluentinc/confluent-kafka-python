@@ -1199,8 +1199,8 @@ class SchemaRegistryClient(object):
             query['format'] = fmt
         keys = metadata.keys()
         if keys:
-            query['key'] = [_urlencode(key) for key in keys]
-            query['value'] = [_urlencode(metadata[key]) for key in keys]
+            query['key'] = list(keys)
+            query['value'] = [metadata[key] for key in keys]
 
         response = self._rest_client.get('subjects/{}/metadata'.format(_urlencode(subject_name)), query)
 
