@@ -614,14 +614,14 @@ class DekRegistryClient(object):
         try:
             # Try newer API with subject in the path
             path = '/dek-registry/v1/keks/{}/deks/{}'.format(
-                urllib.parse.quote(kek_name), urllib.parse.quote(request.subject, safe='')
+                urllib.parse.quote(kek_name, safe=''), urllib.parse.quote(request.subject, safe='')
             )
             response = self._rest_client.post(path, request.to_dict())
             return Dek.from_dict(response)
         except SchemaRegistryError as e:
             if e.http_status_code == 405:
                 # Try fallback to older API that does not have subject in the path
-                path = '/dek-registry/v1/keks/{}/deks'.format(urllib.parse.quote(kek_name))
+                path = '/dek-registry/v1/keks/{}/deks'.format(urllib.parse.quote(kek_name, safe=''))
                 response = self._rest_client.post(path, request.to_dict())
                 return Dek.from_dict(response)
             else:
@@ -660,7 +660,7 @@ class DekRegistryClient(object):
         query = {'algorithm': algorithm, 'deleted': deleted}
         response = self._rest_client.get(
             '/dek-registry/v1/keks/{}/deks/{}/versions/{}'.format(
-                urllib.parse.quote(kek_name), urllib.parse.quote(subject, safe=''), version
+                urllib.parse.quote(kek_name, safe=''), urllib.parse.quote(subject, safe=''), version
             ),
             query,
         )
