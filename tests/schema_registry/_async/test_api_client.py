@@ -23,7 +23,16 @@ import pytest
 from confluent_kafka.schema_registry.common.schema_registry_client import SchemaVersion
 from confluent_kafka.schema_registry.error import SchemaRegistryError
 from confluent_kafka.schema_registry.schema_registry_client import AsyncSchemaRegistryClient, Schema
-from tests.schema_registry.conftest import COUNTER, SCHEMA, SCHEMA_ID, SUBJECTS, USERINFO, VERSION, VERSIONS
+from tests.schema_registry.conftest import (
+    COUNTER,
+    METADATA_QUERIES,
+    SCHEMA,
+    SCHEMA_ID,
+    SUBJECTS,
+    USERINFO,
+    VERSION,
+    VERSIONS,
+)
 
 """
     Basic AsyncSchemaRegistryClient API functionality tests.
@@ -287,6 +296,17 @@ async def test_get_latest_with_metadata_cache_format(mock_schema_registry):
 
     count_after = COUNTER['GET'].get('/subjects/test-meta/metadata', 0)
     assert count_after - count_before == 2
+
+
+async def test_get_latest_with_metadata_query_not_double_encoded(mock_schema_registry):
+    conf = {'url': TEST_URL}
+    sr = AsyncSchemaRegistryClient(conf)
+
+    METADATA_QUERIES.clear()
+    await sr.get_latest_with_metadata('test-meta-enc', {'my key': 'a b&c/d'})
+
+    assert METADATA_QUERIES[-1].get('key') == 'my key'
+    assert METADATA_QUERIES[-1].get('value') == 'a b&c/d'
 
 
 async def test_lookup_schema_cache_format(mock_schema_registry):
