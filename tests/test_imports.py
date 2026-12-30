@@ -30,10 +30,10 @@ import traceback
 
 import confluent_kafka
 
-# Never an optional dependency: confluent_kafka itself, typing_extensions (required on
-# Python < 3.11, and not needed at runtime on later versions) and, on Python 3.10+, the
-# standard library.
-NOT_OPTIONAL = {'confluent_kafka', 'typing_extensions', *getattr(sys, 'stdlib_module_names', ())}
+# Never an optional dependency: confluent_kafka itself, the standard library and
+# typing_extensions, which is not installed with confluent_kafka and so must only be imported
+# for type checking.
+NOT_OPTIONAL = {'confluent_kafka', 'typing_extensions', *sys.stdlib_module_names}
 
 
 def is_namespace_package(name):

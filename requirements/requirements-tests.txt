@@ -14,7 +14,6 @@ pytest-httpx2
 pytest_cov
 pluggy<1.6.0
 pytest-asyncio
-async-timeout
 
 # Formatting tools
 black>=26.10.1
