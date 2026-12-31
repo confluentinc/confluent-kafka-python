@@ -43,8 +43,8 @@ class AvroProducer(Producer):
 
     :param dict config: Config parameters containing url for schema registry (``schema.registry.url``)
                         and the standard Kafka client configuration (``bootstrap.servers`` et.al).
-    :param str default_key_schema: Optional default avro schema for key
-    :param str default_value_schema: Optional default avro schema for value
+    :param schema default_key_schema: Optional default avro schema for key
+    :param schema default_value_schema: Optional default avro schema for value
     """
 
     def __init__(self, config, default_key_schema=None, default_value_schema=None, schema_registry=None, **kwargs):
@@ -83,9 +83,9 @@ class AvroProducer(Producer):
 
         :param str topic: topic name
         :param object value: An object to serialize
-        :param str value_schema: Avro schema for value
+        :param schema value_schema: Avro schema for value
         :param object key: An object to serialize
-        :param str key_schema: Avro schema for key
+        :param schema key_schema: Avro schema for key
 
         Plus any other parameters accepted by confluent_kafka.Producer.produce
 
@@ -168,7 +168,9 @@ class AvroConsumer(Consumer):
         deserialization using avro schema
 
         :param float timeout: Poll timeout in seconds (default: indefinite)
-        :returns: message object with deserialized key and value as dict objects
+        :returns: message object with deserialized key and value. The decoded key and value
+                  are whatever Python objects the Avro schema maps to (e.g. dict, list, str,
+                  int, float, bool, bytes or None), not necessarily dicts.
         :rtype: Message
         """
         if timeout is None:
