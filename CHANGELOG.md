@@ -6,7 +6,7 @@
 
 - Drop Python 3.10 support. Python 3.10 reached end of life in October 2026.
 
-## v2.17.0-RC2
+## v2.17.0-RC3
 
 ### Enhancements
 
