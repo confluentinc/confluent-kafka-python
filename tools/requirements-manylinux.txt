@@ -1,2 +1,2 @@
-cibuildwheel==4.3.5
+cibuildwheel==4.4.0
 wheel
