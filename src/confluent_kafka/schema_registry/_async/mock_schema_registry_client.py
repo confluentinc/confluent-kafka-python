@@ -137,9 +137,10 @@ class _SchemaStore(object):
             if subject_name in self.subject_schemas:
                 for rs in self.subject_schemas[subject_name]:
                     versions.append(rs.version)
-                    schema_id = self.schema_index.pop(rs.schema, None)
-                    if schema_id is not None:
-                        self.schema_id_index.pop(schema_id, None)
+                    # Use this registration's own ID: the same schema may also be registered under other subjects
+                    self.schema_id_index.pop(rs.schema_id, None)
+                    self.schema_guid_index.pop(rs.guid, None)
+                    self.schema_index.pop(rs.schema, None)
 
                 del self.subject_schemas[subject_name]
             return versions
