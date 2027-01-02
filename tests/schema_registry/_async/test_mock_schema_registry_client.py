@@ -17,11 +17,14 @@
 #
 import json
 
+import pytest
+
 from confluent_kafka.schema_registry import (
     AsyncSchemaRegistryClient,
     Metadata,
     MetadataProperties,
     Schema,
+    SchemaRegistryError,
 )
 
 _SUBJECT = 'mock-versions-value'
@@ -54,3 +57,16 @@ async def test_mock_get_latest_with_metadata_returns_latest_match():
 
     latest = await client.get_latest_with_metadata(_SUBJECT, {'app': 'x'})
     assert latest.version == _NUM_VERSIONS
+
+
+async def test_mock_delete_subject_keeps_same_schema_under_other_subject():
+    client = AsyncSchemaRegistryClient.new_client({'url': 'mock://'})
+    schema = Schema('{"type": "string"}', 'AVRO')
+    deleted_id = await client.register_schema('first-value', schema)
+    kept_id = await client.register_schema('second-value', schema)
+
+    await client.delete_subject('first-value')
+
+    assert await client.get_schema(kept_id) == schema
+    with pytest.raises(SchemaRegistryError):
+        await client.get_schema(deleted_id)

@@ -1,5 +1,12 @@
 # Confluent Python Client for Apache Kafka - CHANGELOG
 
+## Unreleased
+
+### Fixes
+
+- Fix `MockSchemaRegistryClient.delete_subject()` removing the schema ID of another subject
+  that registered the same schema, while leaving the deleted subject's ID readable.
+
 ## v2.17.0
 
 ### Enhancements
